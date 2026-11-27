@@ -40,6 +40,7 @@ export default function SandboxStatusPage() {
   const [concurrency, setConcurrency] = useState(12);
   const [running, setRunning] = useState(false);
   const [bench, setBench] = useState<BenchmarkData | null>(null);
+  const [benchError, setBenchError] = useState<string | null>(null);
 
   const loadHealth = useCallback(async () => {
     const res = await fetch("/api/sandbox/health", { cache: "no-store" });
@@ -60,13 +61,19 @@ export default function SandboxStatusPage() {
 
   const runBenchmark = async () => {
     setRunning(true);
+    setBenchError(null);
     try {
       const res = await fetch("/api/sandbox/benchmark", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ concurrency }),
       });
-      if (res.ok) setBench(await res.json());
+      const json = await res.json().catch(() => null);
+      if (res.ok && json) {
+        setBench(json);
+      } else {
+        setBenchError(json?.error || "Benchmark request denied.");
+      }
       await loadHealth();
     } finally {
       setRunning(false);
@@ -202,6 +209,12 @@ export default function SandboxStatusPage() {
             </button>
           </div>
         </div>
+
+        {benchError && (
+          <div className="rounded-[4px] border border-[#B91C1C]/60 bg-[#991B1B]/20 px-4 py-2.5 font-spectral text-xs text-[#FCA5A5]">
+            {benchError}
+          </div>
+        )}
 
         {bench && (
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 pt-2">

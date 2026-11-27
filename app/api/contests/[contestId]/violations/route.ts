@@ -23,15 +23,13 @@ export async function GET(
     getContestByIdLight(contestId),
   ]);
 
+  if (!session.user) {
+    return NextResponse.json({ error: "Authentication required", violations: [] }, { status: 401 });
+  }
+
   const canManage = canManageContest(session.user, contest);
   const userIdParam = request.nextUrl.searchParams.get("userId");
-  const targetUserId = canManage
-    ? userIdParam || undefined
-    : session.user?.id || userIdParam || undefined;
-
-  if (!targetUserId && !canManage) {
-    return NextResponse.json({ violations: [] });
-  }
+  const targetUserId = canManage ? userIdParam || undefined : session.user.id;
 
   const violations = await getProctoringViolations(contestId, targetUserId);
   return NextResponse.json({ violations });
@@ -51,12 +49,12 @@ export async function POST(
       getContestByIdLight(contestId),
     ]);
 
-    const userId = session.user?.id || String(body.userId ?? "");
-    const reason = String(body.reason ?? "Exited fullscreen or switched tab");
-
-    if (!userId) {
+    if (!session.user) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
+
+    const userId = session.user.id;
+    const reason = String(body.reason ?? "Exited fullscreen or switched tab").slice(0, 200);
 
     // Only count violations while at least one round in this contest is currently ongoing (ACTIVE)
     const hasOngoingRound = Boolean(

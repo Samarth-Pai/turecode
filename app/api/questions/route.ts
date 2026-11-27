@@ -18,6 +18,7 @@ import {
 import {
   canEditQuestion,
   canManageContest,
+  sanitizeQuestionForParticipant,
   type CodeStubBundle,
   type CodingQuestion,
   type CodingTestCase,
@@ -48,7 +49,17 @@ export async function GET() {
   const token = cookieStore.get(SESSION_COOKIE_NAME)?.value;
   const session = await getSessionData(token);
 
-  const questions = await listAccessibleQuestions(session.user);
+  if (!session.user) {
+    return NextResponse.json(
+      { error: "Authentication required", questions: [] },
+      { status: 401 }
+    );
+  }
+
+  const rawQuestions = await listAccessibleQuestions(session.user);
+  const questions = rawQuestions.map((q) =>
+    canEditQuestion(session.user, q) ? q : sanitizeQuestionForParticipant(q)
+  );
   return NextResponse.json({ questions });
 }
 
@@ -341,7 +352,11 @@ export async function POST(request: Request) {
       useDslStubs,
       dslSource,
       codeStubs,
-      sampleSolutions: body.sampleSolutions,
+      sampleSolutions:
+        body.sampleSolutions ??
+        (existingCoding?.kind === "coding"
+          ? existingCoding.sampleSolutions
+          : undefined),
       testCases,
     };
 

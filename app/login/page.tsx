@@ -43,7 +43,7 @@ function LoginContent() {
       <div className="mx-auto grid w-full max-w-4xl gap-8 lg:grid-cols-12 items-center">
         {/* Left Realm Overview */}
         <div className="hidden lg:flex lg:col-span-6 flex-col space-y-5 pr-4">
-          <div className="inline-flex w-fit items-center gap-2 rounded-[2px] border border-[#581C87] bg-[#581C87]/35 px-3 py-1 font-cinzel text-[11px] font-semibold uppercase tracking-[1px] text-[#E9D5FF]">
+          <div className="inline-flex w-fit items-center gap-2 rounded-[2px] border border-[#462E22] bg-[#2A1810] px-3 py-1 font-cinzel text-[11px] font-semibold uppercase tracking-[1px] text-[#F5E6D3]">
             <Code2 className="h-3.5 w-3.5 text-[#CA8A04]" />
             TureCode Trials &amp; Arenas
           </div>

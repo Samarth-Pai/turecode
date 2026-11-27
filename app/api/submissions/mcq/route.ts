@@ -6,7 +6,6 @@ import {
   getContestByIdLight,
   getQuestionsByIds,
   getSessionData,
-  getUserByIdLight,
   getUserRoundAttemptsMap,
   listMcqSubmissionsDirect,
   saveMcqSubmissionsBatch,
@@ -17,19 +16,32 @@ export async function GET(request: NextRequest) {
   await connection();
   const contestId = request.nextUrl.searchParams.get("contestId");
   const roundId = request.nextUrl.searchParams.get("roundId");
-  const userId = request.nextUrl.searchParams.get("userId");
+  const requestedUserId = request.nextUrl.searchParams.get("userId");
 
   const cookieStore = await cookies();
   const token = cookieStore.get(SESSION_COOKIE_NAME)?.value;
 
-  const [session, contest, submissions] = await Promise.all([
+  const [session, contest] = await Promise.all([
     getSessionData(token),
     contestId ? getContestByIdLight(contestId) : Promise.resolve(null),
-    listMcqSubmissionsDirect({ contestId, roundId, userId }),
   ]);
 
+  if (!session.user) {
+    return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+  }
+
   const canManage =
-    session.user?.role === "moderator" || canManageContest(session.user, contest);
+    session.user.role === "moderator" ||
+    (Boolean(contest) && canManageContest(session.user, contest));
+
+  // Non-managers may ONLY query their own MCQ responses
+  const effectiveUserId = canManage ? requestedUserId : session.user.id;
+
+  const submissions = await listMcqSubmissionsDirect({
+    contestId,
+    roundId,
+    userId: effectiveUserId,
+  });
 
   const sanitized = submissions.map((s) =>
     canManage
@@ -50,10 +62,21 @@ export async function GET(request: NextRequest) {
 
 export async function POST(request: Request) {
   try {
+    const cookieStore = await cookies();
+    const token = cookieStore.get(SESSION_COOKIE_NAME)?.value;
+    const session = await getSessionData(token);
+
+    if (!session.user) {
+      return NextResponse.json(
+        { error: "Please sign in before submitting responses." },
+        { status: 401 }
+      );
+    }
+
+    const userId = session.user.id;
     const body = await request.json();
     const contestId = String(body.contestId ?? "");
     const roundId = String(body.roundId ?? "");
-    const userId = String(body.userId ?? "");
     const answers: {
       questionId: string;
       selectedOptionId: string;
@@ -73,22 +96,14 @@ export async function POST(request: Request) {
         ]
       : [];
 
-    if (!contestId || !roundId || !userId || answers.length === 0) {
+    if (!contestId || !roundId || answers.length === 0) {
       return NextResponse.json(
-        { error: "contestId, roundId, userId, and answers are required" },
+        { error: "contestId, roundId, and answers are required" },
         { status: 400 }
       );
     }
 
-    const cookieStore = await cookies();
-    const token = cookieStore.get(SESSION_COOKIE_NAME)?.value;
-
-    const [session, contest, user] = await Promise.all([
-      getSessionData(token),
-      getContestByIdLight(contestId),
-      getUserByIdLight(userId),
-    ]);
-
+    const contest = await getContestByIdLight(contestId);
     if (!contest) {
       return NextResponse.json({ error: "Contest not found" }, { status: 404 });
     }
@@ -99,9 +114,19 @@ export async function POST(request: Request) {
     }
 
     const canManage =
-      user?.role === "moderator" ||
-      canManageContest(session.user, contest) ||
-      Boolean(body.moderatorOverride);
+      session.user.role === "moderator" || canManageContest(session.user, contest);
+
+    const isEnrolled =
+      canManage ||
+      session.enrolledContestIds.includes(contest.id) ||
+      (contest.enrolledUserIds ?? []).includes(userId);
+
+    if (!isEnrolled) {
+      return NextResponse.json(
+        { error: "Please join this contest before submitting MCQ responses." },
+        { status: 403 }
+      );
+    }
 
     const nowMs = Date.now();
     const roundStartMs = new Date(round.startTime).getTime();
@@ -121,42 +146,49 @@ export async function POST(request: Request) {
       );
     }
 
-    const answerQIds = answers
-      .map((a) => a.questionId)
-      .filter((id) => round.questionIds.includes(id));
+    const roundQSet = new Set(round.questionIds);
+    const validAnswers = canManage
+      ? answers
+      : answers.filter((a) => roundQSet.has(String(a.questionId)));
 
-    const [questions, attemptsMap] = await Promise.all([
+    if (validAnswers.length === 0) {
+      return NextResponse.json(
+        { error: "No valid round questions in submission." },
+        { status: 400 }
+      );
+    }
+
+    const answerQIds = validAnswers.map((a) => a.questionId);
+    const [loadedQuestions, attemptMap] = await Promise.all([
       getQuestionsByIds(answerQIds),
       getUserRoundAttemptsMap({ contestId, roundId, userId }),
     ]);
 
-    const qMap = new Map(questions.map((q) => [q.id, q]));
+    const qMap = new Map(loadedQuestions.map((q) => [q.id, q]));
     const nowIso = new Date(nowMs).toISOString();
-    const recorded: MCQSubmission[] = [];
+    const fallbackStartMs = Number.isNaN(roundStartMs) ? nowMs : roundStartMs;
 
-    for (const ans of answers) {
-      if (!round.questionIds.includes(ans.questionId)) continue;
+    const toSave: MCQSubmission[] = [];
+    for (const ans of validAnswers) {
       const q = qMap.get(ans.questionId);
       if (!q || q.kind !== "mcq") continue;
 
       const isCorrect = q.correctOptionId === ans.selectedOptionId;
-      const score = isCorrect ? q.points : -q.negativePoints;
+      const score = isCorrect ? q.points : -Math.abs(q.negativePoints);
 
-      let solveSeconds =
+      let solveSec =
         typeof ans.timeTakenSeconds === "number" && ans.timeTakenSeconds > 0
           ? Math.round(ans.timeTakenSeconds)
           : 0;
 
-      if (solveSeconds <= 0) {
-        const startedAt = attemptsMap.get(ans.questionId);
-        const startMs = startedAt ? startedAt.getTime() : roundStartMs;
-        solveSeconds = Number.isNaN(startMs)
-          ? 1
-          : Math.max(1, Math.round((nowMs - startMs) / 1000));
+      if (solveSec <= 0) {
+        const startedIso = attemptMap.get(ans.questionId);
+        const startMs = startedIso ? new Date(startedIso).getTime() : fallbackStartMs;
+        solveSec = Math.max(1, Math.round((nowMs - startMs) / 1000));
       }
 
-      recorded.push({
-        id: `sub-mcq-${crypto.randomUUID().slice(0, 8)}`,
+      toSave.push({
+        id: `msub-${crypto.randomUUID().slice(0, 8)}`,
         contestId,
         roundId,
         questionId: ans.questionId,
@@ -164,7 +196,7 @@ export async function POST(request: Request) {
         selectedOptionId: ans.selectedOptionId,
         isCorrect,
         score,
-        timeTakenSeconds: solveSeconds,
+        timeTakenSeconds: solveSec,
         submittedAt: nowIso,
       });
     }
@@ -173,27 +205,30 @@ export async function POST(request: Request) {
       contestId,
       roundId,
       userId,
-      submissions: recorded,
+      submissions: toSave,
     });
 
     if (!canManage) {
       return NextResponse.json({
+        savedCount: toSave.length,
         submitted: true,
-        answeredCount: recorded.length,
-        recorded: recorded.map((s) => ({
+        submissions: toSave.map((s) => ({
           id: s.id,
+          contestId: s.contestId,
+          roundId: s.roundId,
           questionId: s.questionId,
+          userId: s.userId,
           selectedOptionId: s.selectedOptionId,
           submittedAt: s.submittedAt,
         })),
       });
     }
 
+    const totalScore = toSave.reduce((acc, s) => acc + s.score, 0);
     return NextResponse.json({
-      submitted: true,
-      recorded,
-      totalRoundScore: recorded.reduce((acc, s) => acc + s.score, 0),
-      correctCount: recorded.filter((s) => s.isCorrect).length,
+      savedCount: toSave.length,
+      totalScore,
+      submissions: toSave,
     });
   } catch (err: unknown) {
     return NextResponse.json(

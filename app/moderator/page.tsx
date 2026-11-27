@@ -20,6 +20,7 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import React, { Suspense, useCallback, useEffect, useState } from "react";
 import { LatexText } from "@/components/LatexText";
+import { DslQuestionStudio } from "@/components/DslQuestionStudio";
 import { LeaderboardPanel } from "@/components/LeaderboardPanel";
 import { McqQuestionModal } from "@/components/McqQuestionModal";
 import { ModeratorSubmissionsFeed } from "@/components/ModeratorSubmissionsFeed";
@@ -33,6 +34,7 @@ import {
   getQuestionSummary,
   getRoundStatus,
   isGlobalQuestion,
+  type CodingQuestion,
   type Contest,
   type ContestVisibility,
   type MCQQuestion,
@@ -59,6 +61,8 @@ function RoundEditorCard({
   onUpdated,
   onOpenNewMcq,
   onEditMcq,
+  onOpenNewCoding,
+  onEditCoding,
   onOpenAccess,
 }: {
   contestId: string;
@@ -75,6 +79,8 @@ function RoundEditorCard({
     sectionId?: string,
     sectionTitle?: string
   ) => void;
+  onOpenNewCoding: (roundId: string) => void;
+  onEditCoding: (roundId: string, question: CodingQuestion) => void;
   onOpenAccess: (question: Question) => void;
 }) {
   const [startLocal, setStartLocal] = useState(toLocalInputValue(round.startTime));
@@ -174,7 +180,7 @@ function RoundEditorCard({
       );
     }
     return (
-      <span className="inline-flex items-center gap-1 rounded-[2px] border border-[#581C87] bg-[#581C87]/35 px-2 py-0.5 font-cinzel text-[9px] font-semibold uppercase text-[#E9D5FF]">
+      <span className="inline-flex items-center gap-1 rounded-[2px] border border-[#462E22] bg-[#2A1810] px-2 py-0.5 font-cinzel text-[9px] font-semibold uppercase text-[#BFA98A]">
         Shared {q.ownerName ? `by ${q.ownerName}` : ""}
       </span>
     );
@@ -189,7 +195,7 @@ function RoundEditorCard({
               className={`rounded-[2px] border px-2 py-0.5 font-cinzel text-[10px] font-bold uppercase tracking-[1px] ${
                 round.type === "coding"
                   ? "border-[#CA8A04]/50 bg-[#CA8A04]/15 text-[#CA8A04]"
-                  : "border-[#581C87] bg-[#581C87]/35 text-[#E9D5FF]"
+                  : "border-[#462E22] bg-[#2A1810] text-[#F5E6D3]"
               }`}
             >
               {round.type} Round
@@ -656,23 +662,42 @@ function RoundEditorCard({
             <h4 className="font-cinzel text-xs font-bold uppercase tracking-[1px] text-[#BFA98A]">
               Assigned Coding Problems ({assignedQuestions.length})
             </h4>
-            <Link
-              href={`/moderator?contestId=${contestId}&tab=bank`}
-              className="font-cinzel text-[11px] font-semibold uppercase text-[#CA8A04] hover:underline"
-            >
-              + Author Coding Problem in Library →
-            </Link>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => onOpenNewCoding(round.id)}
+                className="rounded-[4px] border border-[#CA8A04]/50 bg-[#2A1810] px-2.5 py-1 font-cinzel text-[10px] font-semibold uppercase text-[#CA8A04] hover:border-[#DAA520] cursor-pointer"
+              >
+                + New Coding Problem
+              </button>
+              <Link
+                href={`/moderator?contestId=${contestId}&tab=bank`}
+                className="font-cinzel text-[11px] font-semibold uppercase text-[#BFA98A] hover:text-[#CA8A04] hover:underline"
+              >
+                Open Question Library →
+              </Link>
+            </div>
           </div>
 
           {assignedQuestions.length === 0 ? (
             <div className="rounded-[4px] border border-dashed border-[#462E22] p-5 text-center font-spectral text-xs text-[#BFA98A]">
-              No coding problems assigned yet. Open the Library Picker above to include
-              problems from the Global Library, your questions, or shared problems.
+              No coding problems assigned yet. Click &ldquo;+ New Coding Problem&rdquo; or open
+              the Library Picker above to include problems from the Global Library, your
+              questions, or shared problems.
             </div>
           ) : (
             <div className="divide-y divide-[#462E22] rounded-[4px] border border-[#462E22] bg-[#110A07]">
               {assignedQuestions.map((q, idx) => {
                 const canShare = q.ownerId === currentUserId || isAdmin;
+                const canEdit = canEditQuestion(
+                  currentUserId
+                    ? {
+                        id: currentUserId,
+                        role: isAdmin ? "moderator" : "participant",
+                      }
+                    : null,
+                  q
+                );
                 return (
                   <div
                     key={q.id}
@@ -703,6 +728,17 @@ function RoundEditorCard({
                         >
                           <Share2 className="h-3 w-3 text-[#CA8A04]" />
                           Access
+                        </button>
+                      )}
+                      {q.kind === "coding" && canEdit && (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => onEditCoding(round.id, q)}
+                          className="inline-flex items-center gap-1 rounded-[4px] border border-[#CA8A04]/60 bg-[#2A1810] px-2.5 py-1 font-cinzel text-[10px] font-semibold uppercase text-[#CA8A04] hover:border-[#DAA520] cursor-pointer"
+                        >
+                          <Pencil className="h-3 w-3" />
+                          Edit
                         </button>
                       )}
                       <button
@@ -823,6 +859,11 @@ function ModeratorContent() {
     sectionId?: string;
     sectionTitle?: string;
     editingQuestion?: MCQQuestion;
+  } | null>(null);
+  const [codingModalTarget, setCodingModalTarget] = useState<{
+    contestId?: string;
+    roundId?: string;
+    editingQuestion?: CodingQuestion;
   } | null>(null);
   const [accessModalQuestion, setAccessModalQuestion] = useState<Question | null>(
     null
@@ -1088,7 +1129,7 @@ function ModeratorContent() {
                   <span>/</span>
                   <span className="text-[#CA8A04]">Contest Studio</span>
                   {activeContest.visibility === "private" ? (
-                    <span className="inline-flex items-center gap-1 rounded-[2px] border border-[#581C87] bg-[#581C87]/35 px-2 py-0.5 text-[10px] text-[#E9D5FF]">
+                    <span className="inline-flex items-center gap-1 rounded-[2px] border border-[#462E22] bg-[#2A1810] px-2 py-0.5 text-[10px] text-[#BFA98A]">
                       <Lock className="h-2.5 w-2.5" />
                       Private (Invite Only)
                     </span>
@@ -1165,7 +1206,7 @@ function ModeratorContent() {
               {/* Invite Link, Join Code, Visibility & Controls */}
               <div className="flex flex-wrap items-center gap-2">
                 {activeContest.inviteToken && (
-                  <div className="flex items-center gap-1.5 rounded-[4px] border border-[#581C87] bg-[#581C87]/30 px-3 py-1.5 text-xs">
+                  <div className="flex items-center gap-1.5 rounded-[4px] border border-[#462E22] bg-[#2A1810] px-3 py-1.5 text-xs">
                     <Link2 className="h-3.5 w-3.5 text-[#CA8A04]" />
                     <button
                       type="button"
@@ -1175,7 +1216,7 @@ function ModeratorContent() {
                           inviteUrl || `/invite/${activeContest.inviteToken}`
                         )
                       }
-                      className="font-cinzel text-[11px] font-semibold uppercase tracking-[0.6px] text-[#E9D5FF] hover:text-[#F5E6D3] cursor-pointer"
+                      className="font-cinzel text-[11px] font-semibold uppercase tracking-[0.6px] text-[#F5E6D3] hover:text-[#CA8A04] cursor-pointer"
                     >
                       {copiedKey === "invite" ? "Copied Invite URL!" : "Copy Invite Link"}
                     </button>
@@ -1185,7 +1226,7 @@ function ModeratorContent() {
                         patchActiveContest({ action: "regenerate_invite_token" })
                       }
                       title="Regenerate invite link"
-                      className="text-[#E9D5FF]/70 hover:text-[#F5E6D3] ml-1 cursor-pointer"
+                      className="text-[#BFA98A] hover:text-[#F5E6D3] ml-1 cursor-pointer"
                     >
                       <RefreshCw className="h-3 w-3" />
                     </button>
@@ -1250,7 +1291,7 @@ function ModeratorContent() {
                   }
                   className={`inline-flex items-center gap-1.5 rounded-[4px] border px-3 py-1.5 font-cinzel text-xs font-semibold uppercase tracking-[0.5px] cursor-pointer ${
                     activeContest.strictMode
-                      ? "border-[#581C87] bg-[#581C87]/35 text-[#F5E6D3]"
+                      ? "border-[#CA8A04] bg-[#CA8A04]/20 text-[#F5E6D3]"
                       : "border-[#462E22] bg-[#110A07] text-[#BFA98A] hover:border-[#CA8A04]/60 hover:text-[#F5E6D3]"
                   }`}
                 >
@@ -1404,6 +1445,19 @@ function ModeratorContent() {
                           editingQuestion: question,
                         })
                       }
+                      onOpenNewCoding={(rId) =>
+                        setCodingModalTarget({
+                          contestId: activeContest.id,
+                          roundId: rId,
+                        })
+                      }
+                      onEditCoding={(rId, question) =>
+                        setCodingModalTarget({
+                          contestId: activeContest.id,
+                          roundId: rId,
+                          editingQuestion: question,
+                        })
+                      }
                       onOpenAccess={(q) => setAccessModalQuestion(q)}
                     />
                   ))}
@@ -1497,7 +1551,7 @@ function ModeratorContent() {
                       <option value="private">Private (Invite Link Only)</option>
                     </select>
                   ) : (
-                    <div className="flex h-10 items-center gap-2 rounded-[4px] border border-[#581C87] bg-[#581C87]/25 px-3 font-cinzel text-[11px] font-semibold uppercase text-[#E9D5FF]">
+                    <div className="flex h-10 items-center gap-2 rounded-[4px] border border-[#462E22] bg-[#2A1810] px-3 font-cinzel text-[11px] font-semibold uppercase text-[#F5E6D3]">
                       <Lock className="h-3.5 w-3.5 text-[#CA8A04]" />
                       Private (Invite Link)
                     </div>
@@ -1518,7 +1572,7 @@ function ModeratorContent() {
                 />
               </div>
 
-              <label className="flex items-center gap-2 rounded-[4px] border border-[#581C87] bg-[#110A07] p-3 text-xs text-[#F5E6D3] cursor-pointer">
+              <label className="flex items-center gap-2 rounded-[4px] border border-[#462E22] bg-[#110A07] p-3 text-xs text-[#F5E6D3] cursor-pointer hover:border-[#CA8A04]/60">
                 <input
                   type="checkbox"
                   checked={newContestStrict}
@@ -1679,6 +1733,24 @@ function ModeratorContent() {
             setRefreshTick((t) => t + 1);
           }}
         />
+      )}
+
+      {codingModalTarget && (
+        <div className="fixed inset-0 z-50 overflow-y-auto bg-[#110A07]/85 p-4 sm:p-6 backdrop-blur-md">
+          <div className="mx-auto my-4 max-w-5xl">
+            <DslQuestionStudio
+              key={codingModalTarget.editingQuestion?.id ?? `new-${codingModalTarget.roundId}`}
+              defaultContestId={codingModalTarget.contestId}
+              defaultRoundId={codingModalTarget.roundId}
+              initialQuestion={codingModalTarget.editingQuestion}
+              onClose={() => setCodingModalTarget(null)}
+              onCreated={() => {
+                loadAll();
+                setRefreshTick((t) => t + 1);
+              }}
+            />
+          </div>
+        </div>
       )}
 
       {accessModalQuestion && (

@@ -429,7 +429,7 @@ function ContestsHubContent() {
                       </span>
 
                       {contest.visibility === "private" ? (
-                        <span className="inline-flex items-center gap-1 rounded-[2px] border border-[#581C87] bg-[#581C87]/35 px-2.5 py-0.5 font-cinzel text-[10px] uppercase tracking-[1px] text-[#E9D5FF]">
+                        <span className="inline-flex items-center gap-1 rounded-[2px] border border-[#462E22] bg-[#2A1810] px-2.5 py-0.5 font-cinzel text-[10px] uppercase tracking-[1px] text-[#BFA98A]">
                           <Lock className="h-3 w-3" />
                           Private (Invite Only)
                         </span>
@@ -493,7 +493,7 @@ function ContestsHubContent() {
                                 inviteUrl || `/invite/${contest.inviteToken}`
                               )
                             }
-                            className="inline-flex items-center gap-1.5 rounded-[2px] border border-[#581C87] bg-[#581C87]/35 px-2.5 py-1 font-cinzel text-[10px] font-semibold uppercase tracking-[0.6px] text-[#E9D5FF] hover:bg-[#581C87]/55 cursor-pointer"
+                            className="inline-flex items-center gap-1.5 rounded-[2px] border border-[#462E22] bg-[#2A1810] px-2.5 py-1 font-cinzel text-[10px] font-semibold uppercase tracking-[0.6px] text-[#F5E6D3] hover:border-[#CA8A04] cursor-pointer"
                           >
                             {copiedKey === `inv-${contest.id}` ? (
                               <>
@@ -621,7 +621,7 @@ function ContestsHubContent() {
                       <option value="private">Private (Invite Link &amp; Code)</option>
                     </select>
                   ) : (
-                    <div className="flex h-10 items-center gap-2 rounded-[4px] border border-[#581C87] bg-[#581C87]/25 px-3 font-cinzel text-[11px] font-semibold uppercase text-[#E9D5FF]">
+                    <div className="flex h-10 items-center gap-2 rounded-[4px] border border-[#462E22] bg-[#2A1810] px-3 font-cinzel text-[11px] font-semibold uppercase text-[#F5E6D3]">
                       <Lock className="h-3.5 w-3.5 text-[#CA8A04]" />
                       Private (Invite Link)
                     </div>
@@ -642,7 +642,7 @@ function ContestsHubContent() {
                 />
               </div>
 
-              <label className="flex items-center gap-2.5 rounded-[4px] border border-[#581C87] bg-[#110A07] p-3 text-xs text-[#F5E6D3] cursor-pointer">
+              <label className="flex items-center gap-2.5 rounded-[4px] border border-[#462E22] bg-[#110A07] p-3 text-xs text-[#F5E6D3] cursor-pointer hover:border-[#CA8A04]/60">
                 <input
                   type="checkbox"
                   checked={newStrict}

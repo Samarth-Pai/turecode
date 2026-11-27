@@ -1,4 +1,4 @@
-import { exec as execCb, spawn } from "node:child_process";
+import { execFile as execFileCb, spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import net from "node:net";
@@ -11,7 +11,7 @@ import type {
   LanguageId,
 } from "./types";
 
-const execAsync = promisify(execCb);
+const execFileAsync = promisify(execFileCb);
 
 export const SOCKET_PATH = "/tmp/sandbox.sock";
 export const WORKSPACES_ROOT = "/tmp/workspaces";
@@ -25,6 +25,9 @@ export const LANGUAGE_TIME_LIMIT_MS: Record<LanguageId, number> = {
   java: 2500,
   python: 3000,
 };
+
+const COMPILE_TIMEOUT_MS = 12000;
+const MAX_CONCURRENT_JOBS = 16;
 
 export interface SandboxRunResponse {
   status: "success" | "error";
@@ -56,22 +59,74 @@ function normalizeOutput(s: string): string {
     .trim();
 }
 
-function canConnectSocket(socketPath: string): Promise<boolean> {
+class AsyncSemaphore {
+  private active = 0;
+  private queue: (() => void)[] = [];
+
+  constructor(private readonly max: number) {}
+
+  async run<T>(fn: () => Promise<T>): Promise<T> {
+    if (this.active >= this.max) {
+      await new Promise<void>((resolve) => this.queue.push(resolve));
+    }
+    this.active++;
+    try {
+      return await fn();
+    } finally {
+      this.active--;
+      const next = this.queue.shift();
+      if (next) next();
+    }
+  }
+}
+
+const jobSemaphore = new AsyncSemaphore(MAX_CONCURRENT_JOBS);
+
+interface PingResult {
+  reachable: boolean;
+  v2Protocol: boolean;
+  info: string;
+}
+
+function pingDaemonSocket(socketPath: string): Promise<PingResult> {
   return new Promise((resolve) => {
     const client = net.createConnection({ path: socketPath });
+    const chunks: Buffer[] = [];
+    let settled = false;
+
+    const done = (res: PingResult) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(res);
+    };
+
     const timer = setTimeout(() => {
       client.destroy();
-      resolve(false);
-    }, 300);
+      done({ reachable: false, v2Protocol: false, info: "" });
+    }, 600);
 
     client.on("connect", () => {
-      clearTimeout(timer);
-      client.end();
-      resolve(true);
+      client.end("PING\n", "utf-8");
     });
+
+    client.on("data", (chunk: Buffer) => {
+      chunks.push(chunk);
+    });
+
+    client.on("end", () => {
+      const raw = Buffer.concat(chunks).toString("utf-8");
+      if (raw.startsWith("SANDBOX_V2|OK|")) {
+        const nl = raw.indexOf("\n");
+        const body = nl >= 0 ? raw.slice(nl + 1).trim() : "";
+        done({ reachable: true, v2Protocol: true, info: body });
+      } else {
+        done({ reachable: true, v2Protocol: false, info: raw.trim() });
+      }
+    });
+
     client.on("error", () => {
-      clearTimeout(timer);
-      resolve(false);
+      done({ reachable: false, v2Protocol: false, info: "" });
     });
   });
 }
@@ -88,7 +143,8 @@ export class SandboxedExecutor {
   }
 
   async ensureDaemonRunning(): Promise<boolean> {
-    if (await canConnectSocket(this.socketPath)) {
+    const ping = await pingDaemonSocket(this.socketPath);
+    if (ping.reachable && ping.v2Protocol) {
       return true;
     }
 
@@ -98,21 +154,28 @@ export class SandboxedExecutor {
 
     bootPromise = (async () => {
       try {
-        await fs.mkdir(this.workspacesRoot, { recursive: true });
+        await fs.mkdir(this.workspacesRoot, { recursive: true, mode: 0o700 });
 
-        // Ensure daemon binary exists; compile from sandbox/daemon.c if missing
-        let binExists = false;
+        // Recompile if binary is missing, older than daemon.c, or running legacy v1 protocol
+        let needsBuild = !ping.v2Protocol;
         try {
-          await fs.access(DAEMON_BIN);
-          binExists = true;
+          const [srcStat, binStat] = await Promise.all([
+            fs.stat(DAEMON_SRC),
+            fs.stat(DAEMON_BIN),
+          ]);
+          if (srcStat.mtimeMs > binStat.mtimeMs) {
+            needsBuild = true;
+          }
         } catch {
-          binExists = false;
+          needsBuild = true;
         }
 
-        if (!binExists) {
-          await execAsync(`gcc -Wall -Wextra -O2 "${DAEMON_SRC}" -o "${DAEMON_BIN}"`, {
-            timeout: 10000,
-          });
+        if (needsBuild) {
+          await execFileAsync(
+            "gcc",
+            ["-Wall", "-Wextra", "-O2", DAEMON_SRC, "-o", DAEMON_BIN],
+            { timeout: 15000 }
+          );
         }
 
         const child = spawn(DAEMON_BIN, [], {
@@ -121,9 +184,10 @@ export class SandboxedExecutor {
         });
         child.unref();
 
-        for (let i = 0; i < 20; i++) {
+        for (let i = 0; i < 25; i++) {
           await new Promise((r) => setTimeout(r, 50));
-          if (await canConnectSocket(this.socketPath)) {
+          const p = await pingDaemonSocket(this.socketPath);
+          if (p.reachable && p.v2Protocol) {
             return true;
           }
         }
@@ -143,8 +207,12 @@ export class SandboxedExecutor {
     socketPath: string;
     workspacesRoot: string;
     daemonBinaryExists: boolean;
+    isolationInfo: string;
   }> {
     const socketActive = await this.ensureDaemonRunning();
+    const ping = socketActive
+      ? await pingDaemonSocket(this.socketPath)
+      : { reachable: false, v2Protocol: false, info: "" };
     let daemonBinaryExists = false;
     try {
       await fs.access(DAEMON_BIN);
@@ -153,98 +221,117 @@ export class SandboxedExecutor {
       daemonBinaryExists = false;
     }
     return {
-      socketActive,
+      socketActive: socketActive && ping.v2Protocol,
       socketPath: this.socketPath,
       workspacesRoot: this.workspacesRoot,
       daemonBinaryExists,
+      isolationInfo: ping.info,
     };
   }
 
   private async prepareWorkspace(
     language: LanguageId,
     sourceCode: string,
+    runId: string,
     workspaceDir: string
   ): Promise<{ ok: true; execCmd: string[] } | { ok: false; error: string }> {
-    await fs.mkdir(workspaceDir, { recursive: true });
+    await fs.mkdir(workspaceDir, { recursive: true, mode: 0o700 });
 
     if (language === "python") {
-      const sourceFile = path.join(workspaceDir, "script.py");
-      await fs.writeFile(sourceFile, sourceCode, "utf-8");
-      return { ok: true, execCmd: ["/usr/bin/python3", sourceFile] };
+      await fs.writeFile(path.join(workspaceDir, "script.py"), sourceCode, {
+        encoding: "utf-8",
+        mode: 0o600,
+      });
+      return { ok: true, execCmd: ["/usr/bin/python3", "-I", "script.py"] };
     }
 
     if (language === "c") {
-      const sourceFile = path.join(workspaceDir, "main.c");
-      await fs.writeFile(sourceFile, sourceCode, "utf-8");
-      try {
-        await execAsync("gcc -O2 main.c -o a.out", {
-          cwd: workspaceDir,
-          timeout: 12000,
-          maxBuffer: 2 * 1024 * 1024,
-        });
-        return { ok: true, execCmd: [path.join(workspaceDir, "a.out")] };
-      } catch (err: unknown) {
-        const e = err as { stderr?: string; stdout?: string; message?: string };
+      await fs.writeFile(path.join(workspaceDir, "main.c"), sourceCode, {
+        encoding: "utf-8",
+        mode: 0o600,
+      });
+      const comp = await this.executeSocket(
+        "COMPILE",
+        runId,
+        ["/usr/bin/gcc", "-O2", "main.c", "-o", "a.out"],
+        "",
+        COMPILE_TIMEOUT_MS
+      );
+      if (!comp.ok) {
         return {
           ok: false,
-          error: (e.stderr || e.stdout || e.message || "C compilation failed").trim(),
+          error: (comp.output || comp.error || "C compilation failed").trim(),
         };
       }
+      return { ok: true, execCmd: ["./a.out"] };
     }
 
     if (language === "cpp") {
-      const sourceFile = path.join(workspaceDir, "main.cpp");
-      await fs.writeFile(sourceFile, sourceCode, "utf-8");
-      try {
-        await execAsync("g++ -O2 main.cpp -o a.out", {
-          cwd: workspaceDir,
-          timeout: 12000,
-          maxBuffer: 2 * 1024 * 1024,
-        });
-        return { ok: true, execCmd: [path.join(workspaceDir, "a.out")] };
-      } catch (err: unknown) {
-        const e = err as { stderr?: string; stdout?: string; message?: string };
+      await fs.writeFile(path.join(workspaceDir, "main.cpp"), sourceCode, {
+        encoding: "utf-8",
+        mode: 0o600,
+      });
+      const comp = await this.executeSocket(
+        "COMPILE",
+        runId,
+        ["/usr/bin/g++", "-O2", "main.cpp", "-o", "a.out"],
+        "",
+        COMPILE_TIMEOUT_MS
+      );
+      if (!comp.ok) {
         return {
           ok: false,
-          error: (e.stderr || e.stdout || e.message || "C++ compilation failed").trim(),
+          error: (comp.output || comp.error || "C++ compilation failed").trim(),
         };
       }
+      return { ok: true, execCmd: ["./a.out"] };
     }
 
     if (language === "java") {
-      const sourceFile = path.join(workspaceDir, "Main.java");
-      await fs.writeFile(sourceFile, sourceCode, "utf-8");
-      try {
-        await execAsync("javac --enable-preview --source 27 Main.java || javac Main.java", {
-          cwd: workspaceDir,
-          timeout: 15000,
-          maxBuffer: 2 * 1024 * 1024,
-        });
-        return {
-          ok: true,
-          execCmd: [
-            "/usr/bin/java",
-            "-Xmx256m",
-            "-Xms32m",
-            "--enable-preview",
-            "-cp",
-            workspaceDir,
-            "Main",
-          ],
-        };
-      } catch (err: unknown) {
-        const e = err as { stderr?: string; stdout?: string; message?: string };
+      await fs.writeFile(path.join(workspaceDir, "Main.java"), sourceCode, {
+        encoding: "utf-8",
+        mode: 0o600,
+      });
+      const comp = await this.executeSocket(
+        "COMPILE",
+        runId,
+        [
+          "/usr/bin/javac",
+          "-J-Xmx512m",
+          "-J-XX:ActiveProcessorCount=2",
+          "-J-XX:-UsePerfData",
+          "Main.java",
+        ],
+        "",
+        COMPILE_TIMEOUT_MS
+      );
+      if (!comp.ok) {
         return {
           ok: false,
-          error: (e.stderr || e.stdout || e.message || "Java compilation failed").trim(),
+          error: (comp.output || comp.error || "Java compilation failed").trim(),
         };
       }
+      return {
+        ok: true,
+        execCmd: [
+          "/usr/bin/java",
+          "-Xmx256m",
+          "-Xms32m",
+          "-XX:ActiveProcessorCount=2",
+          "-XX:-UsePerfData",
+          "-cp",
+          ".",
+          "Main",
+        ],
+      };
     }
 
     return { ok: false, error: `Unsupported language: ${language}` };
   }
 
   async executeSocket(
+    mode: "COMPILE" | "RUN",
+    runId: string,
     execCmd: string[],
     inputData: string,
     timeoutMs = 2500
@@ -256,86 +343,166 @@ export class SandboxedExecutor {
     runtimeError: boolean;
     error?: string;
   }> {
-    const start = performance.now();
+    return jobSemaphore.run(() => {
+      const start = performance.now();
 
-    return new Promise((resolve) => {
-      const client = net.createConnection({ path: this.socketPath });
-      const chunks: Buffer[] = [];
-      let totalBytes = 0;
-      const MAX_BYTES = 1024 * 1024; // 1MB output cap
-      let settled = false;
-      let timedOut = false;
+      return new Promise((resolve) => {
+        const client = net.createConnection({ path: this.socketPath });
+        const chunks: Buffer[] = [];
+        let totalBytes = 0;
+        const MAX_WIRE_BYTES = 1024 * 1024 + 512;
+        let settled = false;
 
-      const finish = (socketOk: boolean, socketErr?: string) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        const executionTimeMs = Math.round((performance.now() - start) * 100) / 100;
-        let output = Buffer.concat(chunks).toString("utf-8");
-        let ok = socketOk;
-        let runtimeError = false;
-        let error = socketErr;
+        const finish = (socketOk: boolean, socketTimedOut = false, socketErr?: string) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          const executionTimeMs = Math.round((performance.now() - start) * 100) / 100;
+          const rawBuf = Buffer.concat(chunks);
 
-        if (output.includes("__SANDBOX_TLE__")) {
-          output = output.replace(/\n?__SANDBOX_TLE__\n?/g, "");
-          timedOut = true;
-          ok = false;
-          error = "Time Limit Exceeded";
-        }
+          if (!socketOk) {
+            resolve({
+              ok: false,
+              output: "",
+              executionTimeMs,
+              timedOut: socketTimedOut,
+              runtimeError: !socketTimedOut,
+              error: socketErr || "Sandbox socket error",
+            });
+            return;
+          }
 
-        if (output.includes("__SANDBOX_RUNTIME_SIGNAL__:")) {
-          output = output.replace(/\n?__SANDBOX_RUNTIME_SIGNAL__:\d+\n?/g, "");
-          runtimeError = true;
-          ok = false;
-          error = error || "Runtime Error (terminated by signal)";
-        }
+          // Parse framed out-of-band header: SANDBOX_V2|<STATUS>|<EXIT>|<SIG>|<BYTES>\n<PAYLOAD>
+          const nlIdx = rawBuf.indexOf(0x0a);
+          if (nlIdx === -1) {
+            resolve({
+              ok: false,
+              output: rawBuf.toString("utf-8"),
+              executionTimeMs,
+              timedOut: false,
+              runtimeError: true,
+              error: "Malformed response from sandbox daemon",
+            });
+            return;
+          }
 
-        if (output.includes("__SANDBOX_EXIT_CODE__:")) {
-          output = output.replace(/\n?__SANDBOX_EXIT_CODE__:\d+\n?/g, "");
-          runtimeError = true;
-          ok = false;
-          error = error || "Runtime Error (non-zero exit status)";
-        }
+          const headerLine = rawBuf.subarray(0, nlIdx).toString("utf-8");
+          const bodyBuf = rawBuf.subarray(nlIdx + 1);
+          const parts = headerLine.split("|");
 
-        if (executionTimeMs >= timeoutMs) {
-          timedOut = true;
-          ok = false;
-          error = "Time Limit Exceeded";
-        }
+          if (parts[0] !== "SANDBOX_V2" || parts.length < 5) {
+            resolve({
+              ok: false,
+              output: rawBuf.toString("utf-8"),
+              executionTimeMs,
+              timedOut: false,
+              runtimeError: true,
+              error: "Unexpected sandbox protocol version",
+            });
+            return;
+          }
 
-        resolve({ ok, output, executionTimeMs, timedOut, runtimeError, error });
-      };
+          const verdict = parts[1];
+          const exitCode = Number(parts[2]) || 0;
+          const termSig = Number(parts[3]) || 0;
+          const output = bodyBuf.toString("utf-8");
 
-      const timer = setTimeout(() => {
-        timedOut = true;
-        client.destroy();
-        finish(false, "Time Limit Exceeded (sandbox execution timed out)");
-      }, timeoutMs);
+          if (verdict === "TLE" || (mode === "RUN" && executionTimeMs >= timeoutMs + 150)) {
+            resolve({
+              ok: false,
+              output,
+              executionTimeMs,
+              timedOut: true,
+              runtimeError: false,
+              error: "Time Limit Exceeded",
+            });
+            return;
+          }
 
-      client.on("connect", () => {
-        const header = execCmd.join("|");
-        const payload = `${header}\n${inputData ?? ""}`;
-        client.end(payload, "utf-8");
-      });
+          if (verdict === "SIGNAL") {
+            resolve({
+              ok: false,
+              output,
+              executionTimeMs,
+              timedOut: false,
+              runtimeError: true,
+              error: `Runtime Error (terminated by signal ${termSig})`,
+            });
+            return;
+          }
 
-      client.on("data", (chunk: Buffer) => {
-        if (totalBytes < MAX_BYTES) {
-          const remaining = MAX_BYTES - totalBytes;
-          chunks.push(chunk.length > remaining ? chunk.subarray(0, remaining) : chunk);
-          totalBytes += chunk.length;
-        }
-      });
+          if (verdict === "NONZERO") {
+            resolve({
+              ok: false,
+              output,
+              executionTimeMs,
+              timedOut: false,
+              runtimeError: true,
+              error:
+                mode === "COMPILE"
+                  ? "Compilation Error"
+                  : `Runtime Error (exit code ${exitCode})`,
+            });
+            return;
+          }
 
-      client.on("end", () => {
-        finish(true);
-      });
+          if (verdict !== "OK") {
+            resolve({
+              ok: false,
+              output,
+              executionTimeMs,
+              timedOut: false,
+              runtimeError: true,
+              error: output || "Sandbox execution rejected",
+            });
+            return;
+          }
 
-      client.on("close", () => {
-        finish(true);
-      });
+          resolve({
+            ok: true,
+            output,
+            executionTimeMs,
+            timedOut: false,
+            runtimeError: false,
+          });
+        };
 
-      client.on("error", (err) => {
-        finish(false, err.message);
+        // Hard outer socket watchdog slightly above daemon wall-clock limit
+        const timer = setTimeout(() => {
+          client.destroy();
+          finish(false, true, "Time Limit Exceeded");
+        }, timeoutMs + 1000);
+
+        client.on("connect", () => {
+          const safeArgs = execCmd.map((arg) => arg.replace(/[|\n\r]/g, ""));
+          const header = [mode, runId, String(timeoutMs), ...safeArgs].join("|");
+          client.write(`${header}\n`, "utf-8");
+          if (inputData) {
+            client.end(inputData, "utf-8");
+          } else {
+            client.end();
+          }
+        });
+
+        client.on("data", (chunk: Buffer) => {
+          if (totalBytes < MAX_WIRE_BYTES) {
+            const remaining = MAX_WIRE_BYTES - totalBytes;
+            chunks.push(chunk.length > remaining ? chunk.subarray(0, remaining) : chunk);
+            totalBytes += chunk.length;
+          }
+        });
+
+        client.on("end", () => {
+          finish(true);
+        });
+
+        client.on("close", () => {
+          finish(true);
+        });
+
+        client.on("error", (err) => {
+          finish(false, false, err.message);
+        });
       });
     });
   }
@@ -361,7 +528,7 @@ export class SandboxedExecutor {
     }
 
     try {
-      const prepared = await this.prepareWorkspace(language, sourceCode, workspaceDir);
+      const prepared = await this.prepareWorkspace(language, sourceCode, runId, workspaceDir);
       if (!prepared.ok) {
         return {
           status: "error",
@@ -373,7 +540,13 @@ export class SandboxedExecutor {
       }
 
       const timeLimitMs = LANGUAGE_TIME_LIMIT_MS[language] ?? 2500;
-      const execRes = await this.executeSocket(prepared.execCmd, inputData, timeLimitMs);
+      const execRes = await this.executeSocket(
+        "RUN",
+        runId,
+        prepared.execCmd,
+        inputData,
+        timeLimitMs
+      );
       if (execRes.timedOut) {
         return {
           status: "error",
@@ -432,7 +605,12 @@ export class SandboxedExecutor {
     }
 
     try {
-      const prepared = await this.prepareWorkspace(language, fullSourceCode, workspaceDir);
+      const prepared = await this.prepareWorkspace(
+        language,
+        fullSourceCode,
+        runId,
+        workspaceDir
+      );
       if (!prepared.ok) {
         return {
           status: "Compilation Error",
@@ -453,27 +631,25 @@ export class SandboxedExecutor {
         };
       }
 
-      // Execute all testcases concurrently over /tmp/sandbox.sock with per-testcase TLE enforcement
       const timeLimitMs = LANGUAGE_TIME_LIMIT_MS[language] ?? 2500;
       const results = await Promise.all(
         testCases.map(async (tc): Promise<CodingTestCaseResult & { _points: number }> => {
-          const res = await this.executeSocket(prepared.execCmd, tc.input, timeLimitMs);
+          const res = await this.executeSocket(
+            "RUN",
+            runId,
+            prepared.execCmd,
+            tc.input,
+            timeLimitMs
+          );
           const actualNorm = normalizeOutput(res.output);
           const expectedNorm = normalizeOutput(tc.expectedOutput);
 
           let tcStatus: CodingTestCaseResult["status"] = "Wrong Answer";
           let passed = false;
 
-          if (res.timedOut || res.executionTimeMs >= timeLimitMs) {
+          if (res.timedOut) {
             tcStatus = "Time Limit Exceeded";
-          } else if (
-            res.runtimeError ||
-            !res.ok ||
-            actualNorm.includes("Traceback (most recent call last)") ||
-            actualNorm.includes("Exception in thread") ||
-            actualNorm.includes("Segmentation fault") ||
-            actualNorm.includes("Aborted (core dumped)")
-          ) {
+          } else if (res.runtimeError || !res.ok) {
             tcStatus = "Runtime Error";
           } else if (actualNorm === expectedNorm) {
             passed = true;

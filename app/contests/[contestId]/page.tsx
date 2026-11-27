@@ -212,7 +212,7 @@ function ContestLobbyContent() {
               </Link>
 
               {contest.visibility === "private" && (
-                <span className="inline-flex items-center gap-1 rounded-[2px] border border-[#581C87] bg-[#581C87]/35 px-2.5 py-0.5 font-cinzel text-[10px] uppercase tracking-[1px] text-[#E9D5FF]">
+                <span className="inline-flex items-center gap-1 rounded-[2px] border border-[#462E22] bg-[#2A1810] px-2.5 py-0.5 font-cinzel text-[10px] uppercase tracking-[1px] text-[#BFA98A]">
                   <Lock className="h-3 w-3" />
                   Private Contest
                 </span>
@@ -261,7 +261,7 @@ function ContestLobbyContent() {
                     onClick={() =>
                       copyValue("invite", inviteUrl || `/invite/${contest.inviteToken}`)
                     }
-                    className="inline-flex items-center gap-1.5 rounded-[2px] border border-[#581C87] bg-[#581C87]/35 px-3 py-1 font-cinzel text-[10px] font-semibold uppercase tracking-[0.8px] text-[#E9D5FF] hover:bg-[#581C87]/55 cursor-pointer"
+                    className="inline-flex items-center gap-1.5 rounded-[2px] border border-[#462E22] bg-[#2A1810] px-3 py-1 font-cinzel text-[10px] font-semibold uppercase tracking-[0.8px] text-[#F5E6D3] hover:border-[#CA8A04] cursor-pointer"
                   >
                     {copiedKey === "invite" ? (
                       <>
@@ -385,7 +385,7 @@ function ContestLobbyContent() {
                         className={`rounded-[2px] border px-2.5 py-0.5 font-cinzel text-[10px] font-semibold uppercase tracking-[1px] ${
                           round.type === "coding"
                             ? "border-[#CA8A04]/50 bg-[#CA8A04]/15 text-[#CA8A04]"
-                            : "border-[#581C87] bg-[#581C87]/35 text-[#E9D5FF]"
+                            : "border-[#462E22] bg-[#2A1810] text-[#F5E6D3]"
                         }`}
                       >
                         {round.type} Round

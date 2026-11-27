@@ -116,7 +116,7 @@ function InviteAcceptContent() {
                   Guild Invitation
                 </span>
                 {data.contest.visibility === "private" && (
-                  <span className="inline-flex items-center gap-1 rounded-[2px] border border-[#581C87] bg-[#581C87]/35 px-2.5 py-0.5 font-cinzel text-[10px] uppercase tracking-[1px] text-[#E9D5FF]">
+                  <span className="inline-flex items-center gap-1 rounded-[2px] border border-[#462E22] bg-[#2A1810] px-2.5 py-0.5 font-cinzel text-[10px] uppercase tracking-[1px] text-[#BFA98A]">
                     <Lock className="h-3 w-3" />
                     Private Contest
                   </span>
@@ -146,7 +146,7 @@ function InviteAcceptContent() {
                 </span>
               </div>
               {data.contest.strictMode && (
-                <div className="flex items-center justify-between pt-2 border-t border-[#462E22] text-[#E9D5FF]">
+                <div className="flex items-center justify-between pt-2 border-t border-[#462E22] text-[#F5E6D3]">
                   <span className="inline-flex items-center gap-1 font-cinzel text-[11px] uppercase">
                     <ShieldAlert className="h-3.5 w-3.5 text-[#CA8A04]" />
                     Strict Proctoring

@@ -1,4 +1,8 @@
+import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
+import { SESSION_COOKIE_NAME } from "@/lib/auth";
+import { getSessionData } from "@/lib/db";
+import { checkRateLimit } from "@/lib/rate-limit";
 import { sandboxExecutor } from "@/lib/sandbox";
 import type { LanguageId } from "@/lib/types";
 
@@ -42,8 +46,27 @@ print(a + b)`,
 
 export async function POST(request: Request) {
   try {
+    const cookieStore = await cookies();
+    const token = cookieStore.get(SESSION_COOKIE_NAME)?.value;
+    const session = await getSessionData(token);
+
+    if (!session.user || session.user.role !== "moderator") {
+      return NextResponse.json(
+        { error: "Website Admin sign-in is required to run stress benchmarks." },
+        { status: 403 }
+      );
+    }
+
+    const rl = checkRateLimit(`sandbox_bench:${session.user.id}`, 4, 60 * 1000);
+    if (!rl.allowed) {
+      return NextResponse.json(
+        { error: `Benchmark cooldown active. Try again in ${rl.retryAfterSec}s.` },
+        { status: 429 }
+      );
+    }
+
     const body = await request.json().catch(() => ({}));
-    const concurrency = Math.min(40, Math.max(4, Number(body.concurrency) || 12));
+    const concurrency = Math.min(20, Math.max(4, Number(body.concurrency) || 12));
     const langs: LanguageId[] = ["c", "cpp", "java", "python"];
 
     const wallStart = performance.now();

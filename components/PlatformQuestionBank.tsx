@@ -274,7 +274,7 @@ export function PlatformQuestionBank({
                         className={`rounded-[2px] border px-2 py-0.5 font-cinzel text-[10px] font-bold uppercase tracking-[0.8px] ${
                           q.kind === "coding"
                             ? "border-[#CA8A04]/50 bg-[#CA8A04]/15 text-[#CA8A04]"
-                            : "border-[#581C87] bg-[#581C87]/35 text-[#E9D5FF]"
+                            : "border-[#462E22] bg-[#2A1810] text-[#F5E6D3]"
                         }`}
                       >
                         {q.kind === "coding" ? "Coding" : "MCQ"}
@@ -316,7 +316,7 @@ export function PlatformQuestionBank({
                       )}
 
                       {sharedCount > 0 && (
-                        <span className="inline-flex items-center gap-1 rounded-[2px] border border-[#581C87] bg-[#581C87]/30 px-2 py-0.5 font-cinzel text-[10px] uppercase text-[#E9D5FF]">
+                        <span className="inline-flex items-center gap-1 rounded-[2px] border border-[#462E22] bg-[#2A1810] px-2 py-0.5 font-cinzel text-[10px] uppercase text-[#BFA98A]">
                           <Users className="h-2.5 w-2.5" />
                           Shared ({sharedCount})
                         </span>
@@ -411,16 +411,24 @@ export function PlatformQuestionBank({
       </div>
 
       {showDslStudio && (
-        <DslQuestionStudio
-          key={editingCoding?.id ?? "new"}
-          defaultContestId={activeContestId}
-          defaultRoundId={defaultRoundId}
-          initialQuestion={editingCoding ?? undefined}
-          onStartNew={() => setEditingCoding(null)}
-          onCreated={() => {
-            onUpdated();
-          }}
-        />
+        <div className="fixed inset-0 z-50 overflow-y-auto bg-[#110A07]/85 p-4 sm:p-6 backdrop-blur-md">
+          <div className="mx-auto my-4 max-w-5xl">
+            <DslQuestionStudio
+              key={editingCoding?.id ?? "new"}
+              defaultContestId={activeContestId}
+              defaultRoundId={defaultRoundId}
+              initialQuestion={editingCoding ?? undefined}
+              onStartNew={() => setEditingCoding(null)}
+              onClose={() => {
+                setShowDslStudio(false);
+                setEditingCoding(null);
+              }}
+              onCreated={() => {
+                onUpdated();
+              }}
+            />
+          </div>
+        </div>
       )}
 
       {mcqModalOpen && (

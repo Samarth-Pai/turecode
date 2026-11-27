@@ -11,7 +11,12 @@ import {
   getSessionData,
   updateContestDirect,
 } from "@/lib/db";
-import { canManageContest, type Question, type Round } from "@/lib/types";
+import {
+  canManageContest,
+  sanitizeQuestionForLobby,
+  type Question,
+  type Round,
+} from "@/lib/types";
 
 export async function GET(
   request: NextRequest,
@@ -40,12 +45,23 @@ export async function GET(
         (contest.enrolledUserIds ?? []).includes(session.user.id)
       : false);
 
+  if (contest.visibility === "private" && !isEnrolled && !canManage) {
+    return NextResponse.json(
+      {
+        error:
+          "This is a private contest. Open the host's invite link or enter the joining code to access it.",
+      },
+      { status: 403 }
+    );
+  }
+
   if (lightMode) {
     return NextResponse.json({
       contest: {
         ...contest,
         joinCode: canManage ? contest.joinCode : "",
         inviteToken: canManage ? contest.inviteToken : undefined,
+        enrolledUserIds: canManage ? contest.enrolledUserIds : undefined,
       },
       canManage,
       isEnrolled,
@@ -64,7 +80,8 @@ export async function GET(
       ...r,
       questions: r.questionIds
         .map((id) => qMap.get(id))
-        .filter((q): q is Question => Boolean(q)),
+        .filter((q): q is Question => Boolean(q))
+        .map((q) => (canManage ? q : sanitizeQuestionForLobby(q))),
     }));
 
   return NextResponse.json({
@@ -72,6 +89,7 @@ export async function GET(
       ...contest,
       joinCode: canManage ? contest.joinCode : "",
       inviteToken: canManage ? contest.inviteToken : undefined,
+      enrolledUserIds: canManage ? contest.enrolledUserIds : undefined,
       rounds: populatedRounds,
     },
     canManage,

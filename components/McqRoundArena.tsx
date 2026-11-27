@@ -269,7 +269,6 @@ export function McqRoundArena({
             userId: currentUser.id,
             answers: payloadAnswers,
             autoSubmit: isAuto,
-            moderatorOverride: currentUser.role === "moderator",
           }),
         });
         const data = await res.json();

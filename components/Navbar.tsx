@@ -299,7 +299,7 @@ export function Navbar() {
                     <span
                       className={`mt-1.5 inline-flex items-center rounded-[2px] px-2 py-0.5 font-cinzel text-[10px] font-semibold uppercase tracking-[0.8px] ${
                         isAdmin
-                          ? "border border-[#581C87] bg-[#581C87]/35 text-[#E9D5FF]"
+                          ? "border border-[#CA8A04]/45 bg-[#2A1810] text-[#F5E6D3]"
                           : "bg-[#CA8A04]/20 text-[#CA8A04]"
                       }`}
                     >

@@ -19,10 +19,9 @@ jobs:
           key: ${{ secrets.VPS_SSH_KEY }}
           script: |
             set -e
-            [ -s "$HOME/.bashrc" ] && source "$HOME/.bashrc"
-            [ -s "$HOME/.profile" ] && source "$HOME/.profile"
-            [ -s "$HOME/.nvm/nvm.sh" ] && source "$HOME/.nvm/nvm.sh"
-            export PATH="$HOME/.bun/bin:$HOME/.local/bin:/usr/local/bin:$PATH"
+            if [ -s "$HOME/.profile" ]; then source "$HOME/.profile"; fi
+            if [ -s "$HOME/.nvm/nvm.sh" ]; then source "$HOME/.nvm/nvm.sh"; fi
+            export PATH="$HOME/.bun/bin:$HOME/.npm-global/bin:$HOME/.local/bin:/usr/local/bin:$PATH"
 
             APP_DIR="${{ secrets.VPS_APP_DIR }}"
             APP_DIR="${APP_DIR:-/var/www/turecode}"
@@ -31,6 +30,7 @@ jobs:
             git fetch origin main
             git reset --hard origin/main
 
+            mkdir -p -m 700 /tmp/workspaces /tmp/.sandbox_root
             bun install --frozen-lockfile
             bun run sandbox:build
             bun run db:push
@@ -38,6 +38,8 @@ jobs:
 
             if pm2 describe turecode-sandbox >/dev/null 2>&1; then
               pm2 restart turecode-sandbox --update-env
+            else
+              pm2 start ./sandbox/daemon --name turecode-sandbox --interpreter none
             fi
             if pm2 describe turecode >/dev/null 2>&1; then
               pm2 reload turecode --update-env

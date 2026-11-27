@@ -22,6 +22,7 @@ interface DslQuestionStudioProps {
   initialQuestion?: CodingQuestion;
   onCreated?: (questionId: string) => void;
   onStartNew?: () => void;
+  onClose?: () => void;
 }
 
 export function DslQuestionStudio({
@@ -30,6 +31,7 @@ export function DslQuestionStudio({
   initialQuestion,
   onCreated,
   onStartNew,
+  onClose,
 }: DslQuestionStudioProps) {
   const { currentUser } = useUser();
   const isAdmin = currentUser?.role === "moderator";
@@ -63,12 +65,14 @@ export function DslQuestionStudio({
     initialQuestion?.tags?.join(", ") ?? "Arrays, DSL"
   );
 
+  const startingDsl = initialQuestion?.dslSource?.trim()
+    ? initialQuestion.dslSource
+    : DSL_PRESETS[0].dsl;
+
   const [useDslStubs, setUseDslStubs] = useState(initialQuestion?.useDslStubs ?? true);
-  const [dslSource, setDslSource] = useState(
-    initialQuestion?.dslSource ?? DSL_PRESETS[0].dsl
-  );
+  const [dslSource, setDslSource] = useState(startingDsl);
   const [initialCompiled] = useState<DslCompileResult>(() =>
-    compileDslToStubs(initialQuestion?.dslSource ?? DSL_PRESETS[0].dsl)
+    compileDslToStubs(startingDsl)
   );
   const [compileResult, setCompileResult] = useState<DslCompileResult | null>(
     initialCompiled
@@ -76,6 +80,7 @@ export function DslQuestionStudio({
   const [stubs, setStubs] = useState<Record<LanguageId, CodeStubBundle>>(
     initialQuestion?.codeStubs ?? initialCompiled.stubs
   );
+  const [stubsManuallyEdited, setStubsManuallyEdited] = useState(false);
   const [previewLang, setPreviewLang] = useState<LanguageId>("cpp");
   const [compiling, setCompiling] = useState(false);
 
@@ -175,6 +180,15 @@ export function DslQuestionStudio({
     URL.revokeObjectURL(url);
   };
 
+  const syncDslLocally = (nextSrc: string) => {
+    setDslSource(nextSrc);
+    const localCompiled = compileDslToStubs(nextSrc);
+    setCompileResult(localCompiled);
+    if (localCompiled.valid && !stubsManuallyEdited) {
+      setStubs(localCompiled.stubs);
+    }
+  };
+
   const runCompileDsl = async (src: string) => {
     setCompiling(true);
     try {
@@ -186,6 +200,7 @@ export function DslQuestionStudio({
       const data = (await res.json()) as DslCompileResult;
       setCompileResult(data);
       if (data.valid && data.stubs) {
+        setStubsManuallyEdited(false);
         setStubs(data.stubs);
       }
     } finally {
@@ -194,10 +209,14 @@ export function DslQuestionStudio({
   };
 
   const appendDslSnippet = (snippet: string) => {
-    setDslSource((prev) => (prev.trimEnd() ? `${prev.trimEnd()}\n${snippet}` : snippet));
+    const nextSrc = dslSource.trimEnd()
+      ? `${dslSource.trimEnd()}\n${snippet}`
+      : snippet;
+    syncDslLocally(nextSrc);
   };
 
   const handleStubEdit = (field: keyof CodeStubBundle, value: string) => {
+    setStubsManuallyEdited(true);
     setStubs((prev) => ({
       ...prev,
       [previewLang]: {
@@ -265,6 +284,7 @@ export function DslQuestionStudio({
           useDslStubs,
           dslSource,
           codeStubs: stubs,
+          sampleSolutions: initialQuestion?.sampleSolutions,
           testCases,
           contestId: defaultContestId || undefined,
           roundId: defaultRoundId || undefined,
@@ -281,6 +301,12 @@ export function DslQuestionStudio({
         text: `${questionId ? "Updated" : "Saved"} "${data.question.title}" with C, C++, Java & Python DSL code stubs!`,
       });
       onCreated?.(data.question.id);
+      onClose?.();
+    } catch (err: unknown) {
+      setSaveMessage({
+        type: "err",
+        text: err instanceof Error ? err.message : "Network error while saving question",
+      });
     } finally {
       setSaving(false);
     }
@@ -327,13 +353,22 @@ export function DslQuestionStudio({
                 Grant Website Admin Access
               </label>
             )}
-            {questionId && onStartNew && (
+            {questionId && onStartNew && !onClose && (
               <button
                 type="button"
                 onClick={onStartNew}
                 className="rounded-[4px] border border-[#462E22] bg-[#110A07] px-3 py-1.5 font-cinzel text-[11px] font-semibold uppercase tracking-[0.5px] text-[#F5E6D3] hover:border-[#CA8A04] cursor-pointer"
               >
                 + Create New Problem Instead
+              </button>
+            )}
+            {onClose && (
+              <button
+                type="button"
+                onClick={onClose}
+                className="rounded-[4px] border border-[#462E22] bg-[#2A1810] px-3 py-1.5 font-cinzel text-[11px] font-semibold uppercase tracking-[0.5px] text-[#BFA98A] hover:border-[#CA8A04] hover:text-[#F5E6D3] cursor-pointer"
+              >
+                Cancel
               </button>
             )}
           </div>
@@ -440,11 +475,11 @@ export function DslQuestionStudio({
       </div>
 
       {/* DSL Code Stub Generator */}
-      <div className="rounded-[4px] border border-[#581C87] bg-[#1D110B] p-6 space-y-4 shadow-[0_8px_24px_rgba(0,0,0,0.45)]">
+      <div className="rounded-[4px] border border-[#462E22] border-t-2 border-t-[#CA8A04] bg-[#1D110B] p-6 space-y-4 shadow-[0_8px_24px_rgba(0,0,0,0.45)]">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#462E22] pb-3">
           <div>
             <h4 className="font-cinzel text-sm font-bold text-[#F5E6D3] flex items-center gap-2">
-              <span className="rounded-[2px] border border-[#581C87] bg-[#581C87]/35 px-2 py-0.5 font-fira text-[10px] font-bold uppercase tracking-[1px] text-[#F5E6D3]">
+              <span className="rounded-[2px] border border-[#CA8A04]/45 bg-[#2A1810] px-2 py-0.5 font-fira text-[10px] font-bold uppercase tracking-[1px] text-[#CA8A04]">
                 DSL
               </span>
               HackerRank Code Stubs Generator (C, C++, Java, Python)
@@ -520,7 +555,7 @@ export function DslQuestionStudio({
             <textarea
               rows={14}
               value={dslSource}
-              onChange={(e) => setDslSource(e.target.value)}
+              onChange={(e) => syncDslLocally(e.target.value)}
               spellCheck={false}
               className="w-full rounded-[4px] border border-[#462E22] bg-[#110A07] p-3 font-fira text-xs leading-relaxed text-[#22C55E] focus:border-[#CA8A04] focus:outline-none"
             />
@@ -843,16 +878,33 @@ export function DslQuestionStudio({
       {/* Save Coding Question to Bank */}
       <div className="flex flex-wrap items-center justify-between gap-4 rounded-[4px] border border-[#462E22] bg-[#1D110B] p-4 shadow-[0_8px_24px_rgba(0,0,0,0.45)]">
         <span className="font-spectral text-xs text-[#BFA98A]">
-          Saves this coding problem with C, C++, Java &amp; Python stubs directly to the Question Bank.
+          {questionId
+            ? "Updates this coding problem and its C, C++, Java & Python stubs across your contests and Question Bank."
+            : "Saves this coding problem with C, C++, Java & Python stubs directly to the Question Bank."}
         </span>
 
-        <button
-          type="submit"
-          disabled={saving}
-          className="rounded-[4px] border border-[#DAA520] bg-[#CA8A04] px-5 py-2.5 font-cinzel text-xs font-bold uppercase tracking-[1px] text-[#110A07] shadow-[0_0_16px_rgba(202,138,4,0.28)] hover:bg-[#B8780A] disabled:opacity-50 transition-all duration-300 cursor-pointer"
-        >
-          {saving ? "Saving..." : "Save Coding Question to Bank"}
-        </button>
+        <div className="flex items-center gap-2">
+          {onClose && (
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-[4px] border border-[#462E22] bg-[#2A1810] px-4 py-2.5 font-cinzel text-xs font-semibold uppercase tracking-[0.8px] text-[#BFA98A] hover:border-[#CA8A04] hover:text-[#F5E6D3] cursor-pointer"
+            >
+              Cancel
+            </button>
+          )}
+          <button
+            type="submit"
+            disabled={saving}
+            className="rounded-[4px] border border-[#DAA520] bg-[#CA8A04] px-5 py-2.5 font-cinzel text-xs font-bold uppercase tracking-[1px] text-[#110A07] shadow-[0_0_16px_rgba(202,138,4,0.28)] hover:bg-[#B8780A] disabled:opacity-50 transition-all duration-300 cursor-pointer"
+          >
+            {saving
+              ? "Saving..."
+              : questionId
+              ? "Save Changes"
+              : "Save Coding Question to Bank"}
+          </button>
+        </div>
       </div>
 
       {saveMessage && (

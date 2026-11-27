@@ -7,10 +7,10 @@ import {
   getContestByIdLight,
   getQuestionById,
   getSessionData,
-  getUserByIdLight,
   insertCodingSubmissionDirect,
   listCodingSubmissionsDirect,
 } from "@/lib/db";
+import { checkRateLimit } from "@/lib/rate-limit";
 import { sandboxExecutor } from "@/lib/sandbox";
 import {
   canManageContest,
@@ -22,6 +22,8 @@ import {
 } from "@/lib/types";
 
 const ALLOWED_LANGUAGES = new Set<LanguageId>(["c", "cpp", "java", "python"]);
+const MAX_SOURCE_BYTES = 128 * 1024;
+const MAX_CUSTOM_INPUT_BYTES = 256 * 1024;
 
 function redactHiddenTestCases(results: CodingTestCaseResult[]): CodingTestCaseResult[] {
   return results.map((tc) =>
@@ -42,19 +44,32 @@ export async function GET(request: NextRequest) {
   const contestId = request.nextUrl.searchParams.get("contestId");
   const roundId = request.nextUrl.searchParams.get("roundId");
   const questionId = request.nextUrl.searchParams.get("questionId");
-  const userId = request.nextUrl.searchParams.get("userId");
+  const requestedUserId = request.nextUrl.searchParams.get("userId");
 
   const cookieStore = await cookies();
   const token = cookieStore.get(SESSION_COOKIE_NAME)?.value;
-
-  const [session, contest, rawSubmissions] = await Promise.all([
+  const [session, contest] = await Promise.all([
     getSessionData(token),
     contestId ? getContestByIdLight(contestId) : Promise.resolve(null),
-    listCodingSubmissionsDirect({ contestId, roundId, questionId, userId }),
   ]);
 
+  if (!session.user) {
+    return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+  }
+
   const canManage =
-    session.user?.role === "moderator" || canManageContest(session.user, contest);
+    session.user.role === "moderator" ||
+    (Boolean(contest) && canManageContest(session.user, contest));
+
+  // Non-managers may ONLY query their own coding submissions
+  const effectiveUserId = canManage ? requestedUserId : session.user.id;
+
+  const rawSubmissions = await listCodingSubmissionsDirect({
+    contestId,
+    roundId,
+    questionId,
+    userId: effectiveUserId,
+  });
 
   const submissions = rawSubmissions.map((s) =>
     canManage
@@ -85,11 +100,30 @@ export async function GET(request: NextRequest) {
 
 export async function POST(request: Request) {
   try {
+    const cookieStore = await cookies();
+    const token = cookieStore.get(SESSION_COOKIE_NAME)?.value;
+    const session = await getSessionData(token);
+
+    if (!session.user) {
+      return NextResponse.json(
+        { error: "Please sign in before running or submitting code." },
+        { status: 401 }
+      );
+    }
+
+    const userId = session.user.id;
+    const rl = checkRateLimit(`coding_exec:${userId}`, 30, 60 * 1000);
+    if (!rl.allowed) {
+      return NextResponse.json(
+        { error: `Rate limit reached. Please wait ${rl.retryAfterSec}s before running again.` },
+        { status: 429 }
+      );
+    }
+
     const body = await request.json();
     const contestId = String(body.contestId ?? "");
     const roundId = String(body.roundId ?? "");
     const questionId = String(body.questionId ?? "");
-    const userId = String(body.userId ?? "");
     const language = String(body.language ?? "").toLowerCase().trim() as LanguageId;
     const sourceCode = String(body.sourceCode ?? "");
     const mode = body.mode === "run" ? "run" : "submit";
@@ -103,21 +137,30 @@ export async function POST(request: Request) {
       );
     }
 
-    if (!contestId || !roundId || !questionId || !userId) {
+    if (!contestId || !roundId || !questionId) {
       return NextResponse.json(
-        { error: "contestId, roundId, questionId, and userId are required." },
+        { error: "contestId, roundId, and questionId are required." },
         { status: 400 }
       );
     }
 
-    const cookieStore = await cookies();
-    const token = cookieStore.get(SESSION_COOKIE_NAME)?.value;
+    if (sourceCode.length > MAX_SOURCE_BYTES) {
+      return NextResponse.json(
+        { error: "Source code exceeds maximum size limit (128 KB)." },
+        { status: 400 }
+      );
+    }
 
-    const [session, contest, question, user] = await Promise.all([
-      getSessionData(token),
+    if (customInput.length > MAX_CUSTOM_INPUT_BYTES) {
+      return NextResponse.json(
+        { error: "Custom input exceeds maximum size limit (256 KB)." },
+        { status: 400 }
+      );
+    }
+
+    const [contest, question] = await Promise.all([
       getContestByIdLight(contestId),
       getQuestionById(questionId),
-      getUserByIdLight(userId),
     ]);
 
     const round = contest?.rounds.find((r) => r.id === roundId);
@@ -130,15 +173,32 @@ export async function POST(request: Request) {
     }
 
     const canManage =
-      user?.role === "moderator" ||
-      canManageContest(session.user, contest) ||
-      Boolean(body.moderatorOverride);
+      session.user.role === "moderator" || canManageContest(session.user, contest);
+
+    const isEnrolled =
+      canManage ||
+      session.enrolledContestIds.includes(contest.id) ||
+      (contest.enrolledUserIds ?? []).includes(userId);
+
+    if (!isEnrolled) {
+      return NextResponse.json(
+        { error: "Please join this contest before running or submitting code." },
+        { status: 403 }
+      );
+    }
+
+    if (!canManage && !round.questionIds.includes(question.id)) {
+      return NextResponse.json(
+        { error: "Question does not belong to this round." },
+        { status: 403 }
+      );
+    }
 
     const scheduleStatus = getRoundStatus(round);
-    if (mode === "submit" && scheduleStatus !== "ACTIVE" && !canManage) {
+    if (scheduleStatus !== "ACTIVE" && !canManage) {
       return NextResponse.json(
         {
-          error: `Round is ${scheduleStatus}. Official submissions are only accepted while the round schedule is ACTIVE.`,
+          error: `Round is ${scheduleStatus}. Code execution and submissions are only accepted while the round schedule is ACTIVE.`,
         },
         { status: 403 }
       );
@@ -161,7 +221,7 @@ export async function POST(request: Request) {
               ? "Executed"
               : res.timed_out
               ? "Time Limit Exceeded"
-              : "Error",
+              : "Runtime / Compile Error",
           output: res.output,
           error: res.error,
           executionTimeMs: res.execution_time_ms,
@@ -170,35 +230,44 @@ export async function POST(request: Request) {
       }
 
       const sampleCases = question.testCases.filter((tc) => tc.isSample);
-      const targetCases =
-        sampleCases.length > 0 ? sampleCases : question.testCases.slice(0, 1);
       const evalRes = await sandboxExecutor.evaluateSubmission(
         language,
         fullSourceCode,
-        targetCases
+        sampleCases.length > 0 ? sampleCases : question.testCases.slice(0, 1)
       );
 
       return NextResponse.json({
         mode: "run",
         customRun: false,
-        ...evalRes,
+        status: evalRes.status,
+        passedCount: evalRes.passedCount,
+        totalCount: evalRes.totalCount,
+        executionTimeMs: evalRes.executionTimeMs,
+        runId: evalRes.runId,
+        compileError: evalRes.compileError,
         testCaseResults: redactHiddenTestCases(evalRes.testCaseResults),
       });
     }
 
-    const [evalRes, timeTakenSeconds] = await Promise.all([
-      sandboxExecutor.evaluateSubmission(language, fullSourceCode, question.testCases),
-      computeSolveTimeSeconds({
-        contestId,
-        roundId,
-        questionId,
-        userId,
-        roundStartTimeIso: round.startTime,
-      }),
-    ]);
+    // Official submission against all test cases
+    const evalRes = await sandboxExecutor.evaluateSubmission(
+      language,
+      fullSourceCode,
+      question.testCases
+    );
 
-    const submission: CodingSubmission = {
-      id: `sub-code-${crypto.randomUUID().slice(0, 8)}`,
+    const submittedAt = new Date().toISOString();
+
+    const solveTimeSec = await computeSolveTimeSeconds({
+      contestId,
+      roundId,
+      questionId,
+      userId,
+      roundStartTimeIso: round.startTime,
+    });
+
+    const submissionRecord: CodingSubmission = {
+      id: `csub-${crypto.randomUUID().slice(0, 8)}`,
       contestId,
       roundId,
       questionId,
@@ -212,49 +281,39 @@ export async function POST(request: Request) {
       passedCount: evalRes.passedCount,
       totalCount: evalRes.totalCount,
       executionTimeMs: evalRes.executionTimeMs,
-      timeTakenSeconds,
+      timeTakenSeconds: solveTimeSec,
       runId: evalRes.runId,
       compileError: evalRes.compileError,
       testCaseResults: evalRes.testCaseResults,
-      submittedAt: new Date().toISOString(),
+      submittedAt,
     };
 
-    await insertCodingSubmissionDirect(submission);
-
-    const redactedResults = redactHiddenTestCases(evalRes.testCaseResults);
-
-    if (!canManage) {
-      return NextResponse.json({
-        mode: "submit",
-        submitted: true,
-        submission: {
-          id: submission.id,
-          contestId: submission.contestId,
-          roundId: submission.roundId,
-          questionId: submission.questionId,
-          userId: submission.userId,
-          language: submission.language,
-          sourceCode: submission.sourceCode,
-          status: submission.status,
-          passedCount: submission.passedCount,
-          totalCount: submission.totalCount,
-          executionTimeMs: submission.executionTimeMs,
-          runId: submission.runId,
-          compileError: submission.compileError,
-          testCaseResults: redactedResults,
-          submittedAt: submission.submittedAt,
-        },
-      });
-    }
+    await insertCodingSubmissionDirect(submissionRecord);
 
     return NextResponse.json({
       mode: "submit",
-      submitted: true,
-      submission,
+      submission: canManage
+        ? submissionRecord
+        : {
+            id: submissionRecord.id,
+            contestId: submissionRecord.contestId,
+            roundId: submissionRecord.roundId,
+            questionId: submissionRecord.questionId,
+            userId: submissionRecord.userId,
+            language: submissionRecord.language,
+            sourceCode: submissionRecord.sourceCode,
+            status: submissionRecord.status,
+            passedCount: submissionRecord.passedCount,
+            totalCount: submissionRecord.totalCount,
+            executionTimeMs: submissionRecord.executionTimeMs,
+            compileError: submissionRecord.compileError,
+            testCaseResults: redactHiddenTestCases(submissionRecord.testCaseResults),
+            submittedAt: submissionRecord.submittedAt,
+          },
     });
   } catch (err: unknown) {
     return NextResponse.json(
-      { error: err instanceof Error ? err.message : "Sandbox execution failed" },
+      { error: err instanceof Error ? err.message : "Failed to evaluate submission" },
       { status: 500 }
     );
   }

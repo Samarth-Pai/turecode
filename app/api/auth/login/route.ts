@@ -1,7 +1,8 @@
 import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
-import { SESSION_COOKIE_NAME } from "@/lib/auth";
+import { getSessionCookieOptions, SESSION_COOKIE_NAME } from "@/lib/auth";
 import { authenticateUser, createSession, getSessionData } from "@/lib/db";
+import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
 
 export async function POST(request: Request) {
   try {
@@ -16,6 +17,19 @@ export async function POST(request: Request) {
       );
     }
 
+    const ip = getClientIp(request);
+    const rl = checkRateLimit(
+      `login:${ip}:${email.toLowerCase()}`,
+      15,
+      5 * 60 * 1000
+    );
+    if (!rl.allowed) {
+      return NextResponse.json(
+        { error: `Too many login attempts. Try again in ${rl.retryAfterSec}s.` },
+        { status: 429 }
+      );
+    }
+
     const user = await authenticateUser(email, password);
     if (!user) {
       return NextResponse.json(
@@ -27,12 +41,7 @@ export async function POST(request: Request) {
     const token = await createSession(user.id);
     const session = await getSessionData(token);
     const cookieStore = await cookies();
-    cookieStore.set(SESSION_COOKIE_NAME, token, {
-      httpOnly: true,
-      sameSite: "lax",
-      path: "/",
-      maxAge: 7 * 24 * 3600,
-    });
+    cookieStore.set(SESSION_COOKIE_NAME, token, getSessionCookieOptions(request));
 
     return NextResponse.json({
       user,

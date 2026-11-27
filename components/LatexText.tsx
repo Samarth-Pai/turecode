@@ -78,6 +78,8 @@ export function LatexText({ text, className = "" }: LatexTextProps) {
         displayMode,
         throwOnError: false,
         strict: false,
+        trust: false,
+        maxExpand: 1000,
       });
 
       if (displayMode) {

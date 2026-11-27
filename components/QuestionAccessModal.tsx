@@ -127,7 +127,7 @@ export function QuestionAccessModal({
           )}
 
           {(isOwner || isAdmin) && !globalActive && (
-            <label className="flex items-start justify-between gap-3 rounded-[4px] border border-[#581C87] bg-[#110A07] p-4 cursor-pointer hover:border-[#CA8A04]/60 transition-colors">
+            <label className="flex items-start justify-between gap-3 rounded-[4px] border border-[#462E22] bg-[#110A07] p-4 cursor-pointer hover:border-[#CA8A04]/60 transition-colors">
               <div className="flex items-start gap-3">
                 <ShieldCheck className="h-4 w-4 text-[#CA8A04] mt-0.5 shrink-0" />
                 <div>

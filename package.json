@@ -8,7 +8,7 @@
     "start": "bun run lib/lan-server.ts start",
     "lint": "eslint",
     "typecheck": "tsc --noEmit",
-    "sandbox:build": "gcc -O2 sandbox/daemon.c -o sandbox/daemon",
+    "sandbox:build": "gcc -Wall -Wextra -O2 sandbox/daemon.c -o sandbox/daemon",
     "db:start": "bun run lib/seed-cli.ts",
     "db:stop": "pg_ctl -D .pgdata stop -m fast",
     "db:seed": "bun run lib/seed-cli.ts",

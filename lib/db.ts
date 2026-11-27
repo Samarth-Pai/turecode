@@ -1,12 +1,18 @@
 import crypto from "node:crypto";
 import { and, asc, desc, eq, gt, inArray, or, sql } from "drizzle-orm";
 import { hashPassword, verifyPassword } from "./auth";
+import {
+  buildLegacyCStubWithoutAutoArrayLengths,
+  compileDslToStubs,
+} from "./dsl";
 import { type DrizzleDb, getDb } from "./postgres";
 import * as schema from "./schema";
 import {
   canAccessQuestion,
+  canEditQuestion,
   canManageContest,
   isGlobalQuestion,
+  sanitizeQuestionForParticipant,
   type CodingSubmission,
   type Contest,
   type ContestEnrollment,
@@ -60,7 +66,7 @@ function normalizeQuestionData(
   row: Pick<typeof schema.questions.$inferSelect, "ownerId" | "isGlobal" | "data">
 ): Question {
   const q = row.data;
-  return {
+  const normalized: Question = {
     ...q,
     ownerId: q.ownerId ?? row.ownerId ?? undefined,
     isGlobal:
@@ -70,6 +76,31 @@ function normalizeQuestionData(
         ? Boolean(row.isGlobal)
         : true,
   };
+
+  // Automatically upgrade stored legacy C array stubs that lacked array-length parameters
+  // (while preserving any manually customized C stubs).
+  if (normalized.kind === "coding" && normalized.useDslStubs && normalized.dslSource) {
+    const compiled = compileDslToStubs(normalized.dslSource);
+    if (
+      compiled.valid &&
+      compiled.functionDef &&
+      normalized.codeStubs?.c &&
+      compiled.stubs.c.body !== normalized.codeStubs.c.body
+    ) {
+      const legacyBody = buildLegacyCStubWithoutAutoArrayLengths(compiled.functionDef);
+      if (normalized.codeStubs.c.body.trim() === legacyBody.trim()) {
+        return {
+          ...normalized,
+          codeStubs: {
+            ...normalized.codeStubs,
+            c: compiled.stubs.c,
+          },
+        };
+      }
+    }
+  }
+
+  return normalized;
 }
 
 // ---------- Short-Lived Session Cache (Free-Tier Connection Saver) ----------
@@ -78,7 +109,7 @@ const sessionCache = new Map<
   string,
   { expiresAtMs: number; user: User | null; enrolledContestIds: string[] }
 >();
-const SESSION_CACHE_TTL_MS = 3500;
+const SESSION_CACHE_TTL_MS = 1500;
 
 export function invalidateSessionCache(token?: string) {
   if (token) {
@@ -423,8 +454,11 @@ export async function registerUser(input: {
   const db = await getDb();
   const email = input.email.trim().toLowerCase();
   const name = input.name.trim();
-  if (!name || !email || input.password.length < 4) {
-    return { error: "Name, valid email, and password (4+ chars) are required." };
+  const emailValid = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
+  if (!name || !emailValid || input.password.length < 8) {
+    return {
+      error: "Name, valid email, and password (at least 8 characters) are required.",
+    };
   }
 
   const existing = await db
@@ -617,7 +651,13 @@ export async function listContestsForPortal(input: {
         (SELECT COUNT(*)::int FROM questions WHERE is_global = true) AS q_count,
         ((SELECT COUNT(*)::int FROM mcq_submissions) + (SELECT COUNT(*)::int FROM coding_submissions)) AS sub_count
     `),
-    input.includeQuestions ? listAccessibleQuestions(input.user) : Promise.resolve([]),
+    input.includeQuestions && input.user
+      ? listAccessibleQuestions(input.user).then((qs) =>
+          qs.map((q) =>
+            canEditQuestion(input.user, q) ? q : sanitizeQuestionForParticipant(q)
+          )
+        )
+      : Promise.resolve([]),
   ]);
 
   const visibleRows = contestsRows.filter((r) => {
@@ -652,6 +692,7 @@ export async function listContestsForPortal(input: {
       ...mapped,
       joinCode: canManage ? mapped.joinCode : "",
       inviteToken: canManage ? mapped.inviteToken : undefined,
+      enrolledUserIds: canManage ? mapped.enrolledUserIds : undefined,
     };
   });
 

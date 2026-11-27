@@ -151,18 +151,30 @@ export function CodingRoundArena({
   );
 
   const extraSymbols = useMemo(() => {
-    if (!activeQ?.dslSource) return [];
-    const match = activeQ.dslSource.match(/function\s*\(([^)]+)\)/i);
-    if (!match) return [];
-    const parts = match[1].split(",").map((s) => s.trim());
-    const syms: string[] = [];
-    if (parts[1]) syms.push(parts[1]);
-    for (let i = 2; i < parts.length; i++) {
-      const tokens = parts[i].split(/\s+/);
-      if (tokens[1]) syms.push(tokens[1]);
+    const syms = new Set<string>();
+    if (activeQ?.dslSource) {
+      const match = activeQ.dslSource.match(/function\s*\(([^)]+)\)/i);
+      if (match) {
+        const parts = match[1].split(",").map((s) => s.trim());
+        if (parts[1]) syms.add(parts[1]);
+        for (let i = 2; i < parts.length; i++) {
+          const tokens = parts[i].split(/\s+/);
+          if (tokens[1]) syms.add(tokens[1]);
+        }
+      }
     }
-    return syms;
-  }, [activeQ]);
+    const cBody = activeQ?.codeStubs?.[language]?.body;
+    if (cBody) {
+      const sigMatch = cBody.match(/\(([^)]*)\)/);
+      if (sigMatch?.[1]) {
+        for (const param of sigMatch[1].split(",")) {
+          const ident = param.trim().match(/([A-Za-z_][A-Za-z0-9_]*)$/)?.[1];
+          if (ident && ident !== "void") syms.add(ident);
+        }
+      }
+    }
+    return [...syms];
+  }, [activeQ, language]);
 
   const selectQuestion = useCallback(
     (idx: number) => {
@@ -302,7 +314,6 @@ export function CodingRoundArena({
             mode,
             useCustomInput: mode === "run" && useCustomInput,
             customInput,
-            moderatorOverride: currentUser.role === "moderator",
           }),
         });
         const data = await res.json();

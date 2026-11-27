@@ -98,7 +98,7 @@ export default function LandingPage() {
         <div className="mx-auto max-w-7xl px-4 py-14 sm:px-6 sm:py-20">
           <div className="grid gap-10 lg:grid-cols-12 items-center">
             <div className="lg:col-span-7 space-y-6">
-              <div className="inline-flex items-center gap-2 rounded-[2px] border border-[#581C87] bg-[#581C87]/35 px-3 py-1 font-cinzel text-[11px] font-semibold uppercase tracking-[1px] text-[#E9D5FF]">
+              <div className="inline-flex items-center gap-2 rounded-[2px] border border-[#462E22] bg-[#2A1810] px-3 py-1 font-cinzel text-[11px] font-semibold uppercase tracking-[1px] text-[#F5E6D3]">
                 <Sparkles className="h-3.5 w-3.5 text-[#CA8A04]" />
                 Multi-Round Coding Trials &amp; Private Arenas
               </div>
@@ -205,7 +205,7 @@ export default function LandingPage() {
                       <Terminal className="h-3.5 w-3.5" />
                       Supported Runtimes
                     </span>
-                    <span className="rounded-[2px] border border-[#581C87] bg-[#581C87]/35 px-2 py-0.5 font-fira text-[10px] text-[#E9D5FF]">
+                    <span className="rounded-[2px] border border-[#462E22] bg-[#2A1810] px-2 py-0.5 font-fira text-[10px] text-[#BFA98A]">
                       Landlock Jailed
                     </span>
                   </div>

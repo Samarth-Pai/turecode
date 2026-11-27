@@ -16,3 +16,29 @@ export function verifyPassword(password: string, storedHash: string): boolean {
   if (actualBuf.length !== expectedBuf.length) return false;
   return crypto.timingSafeEqual(actualBuf, expectedBuf);
 }
+
+export function getSessionCookieOptions(request?: Request) {
+  const envOverride = process.env.COOKIE_SECURE?.toLowerCase();
+  const forwardedProto = request?.headers
+    .get("x-forwarded-proto")
+    ?.split(",")[0]
+    ?.trim()
+    .toLowerCase();
+  const isHttpsRequest =
+    forwardedProto === "https" || Boolean(request?.url.startsWith("https://"));
+
+  const secure =
+    envOverride === "true"
+      ? true
+      : envOverride === "false"
+      ? false
+      : isHttpsRequest;
+
+  return {
+    httpOnly: true,
+    sameSite: "lax" as const,
+    path: "/",
+    maxAge: 7 * 24 * 3600,
+    secure,
+  };
+}

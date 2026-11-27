@@ -664,6 +664,39 @@ export function parseDsl(dslText: string): {
 
 // ---------- Code Generators ----------
 
+export function buildLegacyCStubWithoutAutoArrayLengths(
+  fn: DslFunctionDef
+): string {
+  const returns1DArray = isArray1DType(fn.returnType);
+  const cParams = fn.params.map((p) => `${mapTypeC(p.type)} ${p.name}`);
+  if (returns1DArray) {
+    cParams.push("int* result_count");
+  }
+  const paramSig = cParams.length > 0 ? cParams.join(", ") : "void";
+  const retC = mapTypeC(fn.returnType);
+  const retLit = defaultReturnLiteral("c", fn.returnType);
+
+  const bodyLines = [
+    `${retC} ${fn.name}(${paramSig}) {`,
+    `    // Write your code here`,
+  ];
+  if (fn.returnType !== "void") {
+    if (returns1DArray) {
+      bodyLines.push(`    *result_count = 0;`);
+    }
+    bodyLines.push(`    return ${retLit};`);
+  }
+  bodyLines.push(`}`);
+  return bodyLines.join("\n");
+}
+
+interface CParamInjection {
+  paramIndex: number;
+  cDecl: string;
+  sizeFromArrayParamName: string;
+  fallbackExpr: string;
+}
+
 function buildCStub(fn: DslFunctionDef, nodes: DslAstNode[]): CodeStubBundle {
   const head = [
     "#include <stdio.h>",
@@ -672,8 +705,131 @@ function buildCStub(fn: DslFunctionDef, nodes: DslAstNode[]): CodeStubBundle {
     "#include <string.h>",
   ].join("\n");
 
+  // Pre-scan array declarations and primary INVOKE so C automatically receives
+  // array length / matrix dimension parameters (e.g., `int n`) whenever the DSL
+  // function(...) omitted them (since C raw pointers do not carry `.length` / `.size()`).
+  const readArraySizeByVar = new Map<string, string>();
+  const read2DDimsByVar = new Map<string, { rows: string; cols: string }>();
+  let primaryInvoke: Extract<DslAstNode, { kind: "invoke" }> | undefined;
+
+  for (const node of nodes) {
+    if (node.kind === "read_array") {
+      readArraySizeByVar.set(node.name, node.sizeExpr);
+    } else if (node.kind === "read_2d_array") {
+      read2DDimsByVar.set(node.name, { rows: node.rowsExpr, cols: node.colsExpr });
+    } else if (node.kind === "invoke" && node.funcName === fn.name && !primaryInvoke) {
+      primaryInvoke = node;
+    }
+  }
+
+  const usedParamNames = new Set<string>(fn.params.map((p) => p.name));
+  const providedSizeExprs = new Set<string>();
+  for (const p of fn.params) {
+    if (!isArray1DType(p.type) && !isArray2DType(p.type)) {
+      providedSizeExprs.add(p.name);
+    }
+  }
+  if (primaryInvoke) {
+    primaryInvoke.args.forEach((arg, idx) => {
+      const param = fn.params[idx];
+      if (!param || (!isArray1DType(param.type) && !isArray2DType(param.type))) {
+        providedSizeExprs.add(arg);
+      }
+    });
+  }
+
+  const injectionsBeforeParam = new Map<number, CParamInjection[]>();
+  const recordInjection = (idx: number, inj: CParamInjection) => {
+    const list = injectionsBeforeParam.get(idx) ?? [];
+    list.push(inj);
+    injectionsBeforeParam.set(idx, list);
+  };
+
+  const pickSizeParamName = (expr: string | undefined, fallbackBase: string): string => {
+    if (expr && isValidIdent(expr) && !usedParamNames.has(expr)) {
+      usedParamNames.add(expr);
+      return expr;
+    }
+    if (!usedParamNames.has("n") && fallbackBase.endsWith("_count")) {
+      usedParamNames.add("n");
+      return "n";
+    }
+    let candidate = fallbackBase;
+    let suffix = 2;
+    while (usedParamNames.has(candidate)) {
+      candidate = `${fallbackBase}_${suffix++}`;
+    }
+    usedParamNames.add(candidate);
+    return candidate;
+  };
+
+  fn.params.forEach((p, idx) => {
+    const invokeArg = primaryInvoke?.args[idx] ?? p.name;
+    if (isArray1DType(p.type)) {
+      const sizeExpr =
+        readArraySizeByVar.get(invokeArg) ?? readArraySizeByVar.get(p.name);
+      if (sizeExpr && providedSizeExprs.has(sizeExpr)) {
+        return;
+      }
+      if (!sizeExpr && fn.params.some((other) => other.type === "integer" || other.type === "long_integer")) {
+        return;
+      }
+      const sizeParamName = pickSizeParamName(sizeExpr, `${p.name}_count`);
+      if (sizeExpr) {
+        providedSizeExprs.add(sizeExpr);
+      }
+      recordInjection(idx, {
+        paramIndex: idx,
+        cDecl: `int ${sizeParamName}`,
+        sizeFromArrayParamName: p.name,
+        fallbackExpr: sizeExpr || "0",
+      });
+    } else if (isArray2DType(p.type)) {
+      const dims = read2DDimsByVar.get(invokeArg) ?? read2DDimsByVar.get(p.name);
+      const rowsExpr = dims?.rows;
+      const colsExpr = dims?.cols;
+
+      if (!rowsExpr || !providedSizeExprs.has(rowsExpr)) {
+        const rowParam = pickSizeParamName(
+          rowsExpr,
+          !usedParamNames.has("n") ? "n" : `${p.name}_rows`
+        );
+        if (rowsExpr) providedSizeExprs.add(rowsExpr);
+        recordInjection(idx, {
+          paramIndex: idx,
+          cDecl: `int ${rowParam}`,
+          sizeFromArrayParamName: `${p.name}:rows`,
+          fallbackExpr: rowsExpr || "0",
+        });
+      }
+
+      if (!colsExpr || !providedSizeExprs.has(colsExpr)) {
+        const colParam = pickSizeParamName(
+          colsExpr,
+          !usedParamNames.has("m") ? "m" : `${p.name}_cols`
+        );
+        if (colsExpr) providedSizeExprs.add(colsExpr);
+        recordInjection(idx, {
+          paramIndex: idx,
+          cDecl: `int ${colParam}`,
+          sizeFromArrayParamName: `${p.name}:cols`,
+          fallbackExpr: colsExpr || "0",
+        });
+      }
+    }
+  });
+
   const returns1DArray = isArray1DType(fn.returnType);
-  const cParams = fn.params.map((p) => `${mapTypeC(p.type)} ${p.name}`);
+  const cParams: string[] = [];
+  fn.params.forEach((p, idx) => {
+    const injs = injectionsBeforeParam.get(idx);
+    if (injs) {
+      for (const inj of injs) {
+        cParams.push(inj.cDecl);
+      }
+    }
+    cParams.push(`${mapTypeC(p.type)} ${p.name}`);
+  });
   if (returns1DArray) {
     cParams.push("int* result_count");
   }
@@ -700,6 +856,14 @@ function buildCStub(fn: DslFunctionDef, nodes: DslAstNode[]): CodeStubBundle {
   const declaredVars = new Set<string>();
   const arraySizeMap = new Map<string, string>(); // arrayName -> sizeExpr
   const array2DDimMap = new Map<string, { rows: string; cols: string }>();
+
+  const ensureIntVarReadC = (expr: string) => {
+    if (isValidIdent(expr) && !declaredVars.has(expr)) {
+      tailLines.push(`${indent}int ${expr} = 0;`);
+      tailLines.push(`${indent}scanf("%d", &${expr});`);
+      declaredVars.add(expr);
+    }
+  };
 
   for (const node of nodes) {
     if (node.kind === "loop_start") {
@@ -739,8 +903,10 @@ function buildCStub(fn: DslFunctionDef, nodes: DslAstNode[]): CodeStubBundle {
         tailLines.push(`${indent}{ char _b[16]; scanf("%15s", _b); ${node.name} = (strcmp(_b, "true") == 0 || strcmp(_b, "1") == 0); }`);
       }
     } else if (node.kind === "read_array") {
+      ensureIntVarReadC(node.sizeExpr);
       const baseC = mapTypeC(node.elemType);
       arraySizeMap.set(node.name, node.sizeExpr);
+      declaredVars.add(node.name);
       tailLines.push(`${indent}${baseC}* ${node.name} = (${baseC}*)malloc((size_t)(${node.sizeExpr} > 0 ? ${node.sizeExpr} : 1) * sizeof(${baseC}));`);
       tailLines.push(`${indent}for (int _i = 0; _i < ${node.sizeExpr}; _i++) {`);
       if (node.elemType === "integer") {
@@ -759,8 +925,11 @@ function buildCStub(fn: DslFunctionDef, nodes: DslAstNode[]): CodeStubBundle {
       }
       tailLines.push(`${indent}}`);
     } else if (node.kind === "read_2d_array") {
+      ensureIntVarReadC(node.rowsExpr);
+      ensureIntVarReadC(node.colsExpr);
       const baseC = mapTypeC(node.elemType);
       array2DDimMap.set(node.name, { rows: node.rowsExpr, cols: node.colsExpr });
+      declaredVars.add(node.name);
       tailLines.push(`${indent}${baseC}** ${node.name} = (${baseC}**)malloc((size_t)(${node.rowsExpr} > 0 ? ${node.rowsExpr} : 1) * sizeof(${baseC}*));`);
       tailLines.push(`${indent}for (int _r = 0; _r < ${node.rowsExpr}; _r++) {`);
       tailLines.push(`${indent}    ${node.name}[_r] = (${baseC}*)malloc((size_t)(${node.colsExpr} > 0 ? ${node.colsExpr} : 1) * sizeof(${baseC}));`);
@@ -782,7 +951,34 @@ function buildCStub(fn: DslFunctionDef, nodes: DslAstNode[]): CodeStubBundle {
       tailLines.push(`${indent}    }`);
       tailLines.push(`${indent}}`);
     } else if (node.kind === "invoke") {
-      const callArgs = [...node.args];
+      const callArgs: string[] = [];
+      if (node.funcName === fn.name && injectionsBeforeParam.size > 0) {
+        const maxLen = Math.max(node.args.length, fn.params.length);
+        for (let idx = 0; idx < maxLen; idx++) {
+          const injs = injectionsBeforeParam.get(idx);
+          const rawArg = node.args[idx];
+          if (injs) {
+            for (const inj of injs) {
+              if (inj.sizeFromArrayParamName.endsWith(":rows")) {
+                const dims = rawArg ? array2DDimMap.get(rawArg) : undefined;
+                callArgs.push(dims?.rows ?? inj.fallbackExpr);
+              } else if (inj.sizeFromArrayParamName.endsWith(":cols")) {
+                const dims = rawArg ? array2DDimMap.get(rawArg) : undefined;
+                callArgs.push(dims?.cols ?? inj.fallbackExpr);
+              } else {
+                const dynSize = rawArg ? arraySizeMap.get(rawArg) : undefined;
+                callArgs.push(dynSize ?? inj.fallbackExpr);
+              }
+            }
+          }
+          if (rawArg !== undefined) {
+            callArgs.push(rawArg);
+          }
+        }
+      } else {
+        callArgs.push(...node.args);
+      }
+
       if (isArray1DType(node.returnType)) {
         tailLines.push(`${indent}int _${node.targetVar}_count = 0;`);
         callArgs.push(`&_${node.targetVar}_count`);
@@ -886,7 +1082,12 @@ function buildCppStub(fn: DslFunctionDef, nodes: DslAstNode[]): CodeStubBundle {
         tailLines.push(`${indent}cin >> ${node.name};`);
       }
     } else if (node.kind === "read_array") {
+      if (isValidIdent(node.sizeExpr) && !declaredVars.has(node.sizeExpr)) {
+        tailLines.push(`${indent}int ${node.sizeExpr}; cin >> ${node.sizeExpr};`);
+        declaredVars.add(node.sizeExpr);
+      }
       const baseCpp = mapTypeCpp(node.elemType);
+      declaredVars.add(node.name);
       tailLines.push(`${indent}vector<${baseCpp}> ${node.name}(${node.sizeExpr});`);
       tailLines.push(`${indent}for (int _i = 0; _i < (int)(${node.sizeExpr}); _i++) {`);
       if (node.elemType === "boolean") {
@@ -896,7 +1097,16 @@ function buildCppStub(fn: DslFunctionDef, nodes: DslAstNode[]): CodeStubBundle {
       }
       tailLines.push(`${indent}}`);
     } else if (node.kind === "read_2d_array") {
+      if (isValidIdent(node.rowsExpr) && !declaredVars.has(node.rowsExpr)) {
+        tailLines.push(`${indent}int ${node.rowsExpr}; cin >> ${node.rowsExpr};`);
+        declaredVars.add(node.rowsExpr);
+      }
+      if (isValidIdent(node.colsExpr) && !declaredVars.has(node.colsExpr)) {
+        tailLines.push(`${indent}int ${node.colsExpr}; cin >> ${node.colsExpr};`);
+        declaredVars.add(node.colsExpr);
+      }
       const baseCpp = mapTypeCpp(node.elemType);
+      declaredVars.add(node.name);
       tailLines.push(`${indent}vector<vector<${baseCpp}>> ${node.name}(${node.rowsExpr}, vector<${baseCpp}>(${node.colsExpr}));`);
       tailLines.push(`${indent}for (int _r = 0; _r < (int)(${node.rowsExpr}); _r++) {`);
       tailLines.push(`${indent}    for (int _c = 0; _c < (int)(${node.colsExpr}); _c++) {`);
@@ -1018,15 +1228,29 @@ function buildJavaStub(fn: DslFunctionDef, nodes: DslAstNode[]): CodeStubBundle 
         tailLines.push(`${indent}${node.name} = ${expr};`);
       }
     } else if (node.kind === "read_array") {
+      if (isValidIdent(node.sizeExpr) && !declaredVars.has(node.sizeExpr)) {
+        tailLines.push(`${indent}int ${node.sizeExpr} = Integer.parseInt(nextToken());`);
+        declaredVars.add(node.sizeExpr);
+      }
       const jElem = mapTypeJava(node.elemType);
       const expr = readTokenExpr(node.elemType);
+      declaredVars.add(node.name);
       tailLines.push(`${indent}${jElem}[] ${node.name} = new ${jElem}[${node.sizeExpr}];`);
       tailLines.push(`${indent}for (int _i = 0; _i < ${node.sizeExpr}; _i++) {`);
       tailLines.push(`${indent}    ${node.name}[_i] = ${expr};`);
       tailLines.push(`${indent}}`);
     } else if (node.kind === "read_2d_array") {
+      if (isValidIdent(node.rowsExpr) && !declaredVars.has(node.rowsExpr)) {
+        tailLines.push(`${indent}int ${node.rowsExpr} = Integer.parseInt(nextToken());`);
+        declaredVars.add(node.rowsExpr);
+      }
+      if (isValidIdent(node.colsExpr) && !declaredVars.has(node.colsExpr)) {
+        tailLines.push(`${indent}int ${node.colsExpr} = Integer.parseInt(nextToken());`);
+        declaredVars.add(node.colsExpr);
+      }
       const jElem = mapTypeJava(node.elemType);
       const expr = readTokenExpr(node.elemType);
+      declaredVars.add(node.name);
       tailLines.push(`${indent}${jElem}[][] ${node.name} = new ${jElem}[${node.rowsExpr}][${node.colsExpr}];`);
       tailLines.push(`${indent}for (int _r = 0; _r < ${node.rowsExpr}; _r++) {`);
       tailLines.push(`${indent}    for (int _c = 0; _c < ${node.colsExpr}; _c++) {`);
@@ -1095,6 +1319,7 @@ function buildPythonStub(fn: DslFunctionDef, nodes: DslAstNode[]): CodeStubBundl
     `        return next(_tokens, None)`,
   ];
   let indent = "    ";
+  const declaredVars = new Set<string>();
 
   const pyCast = (dt: Exclude<DslScalarType, "void">, expr: string): string => {
     switch (dt) {
@@ -1117,18 +1342,34 @@ function buildPythonStub(fn: DslFunctionDef, nodes: DslAstNode[]): CodeStubBundl
       tailLines.push(`${indent}_t_raw = _next()`);
       tailLines.push(`${indent}if _t_raw is not None:`);
       tailLines.push(`${indent}    ${node.countVar} = int(_t_raw)`);
+      declaredVars.add(node.countVar);
       tailLines.push(`${indent}    for _tc_${node.countVar} in range(${node.countVar}):`);
       indent += "        ";
     } else if (node.kind === "loop_end") {
       indent = indent.slice(0, Math.max(4, indent.length - 8));
     } else if (node.kind === "read_scalar") {
       tailLines.push(`${indent}${node.name} = ${pyCast(node.dataType, "_next()")}`);
+      declaredVars.add(node.name);
     } else if (node.kind === "read_array") {
+      if (isValidIdent(node.sizeExpr) && !declaredVars.has(node.sizeExpr)) {
+        tailLines.push(`${indent}${node.sizeExpr} = int(_next())`);
+        declaredVars.add(node.sizeExpr);
+      }
       const castExpr = pyCast(node.elemType, "_next()");
       tailLines.push(`${indent}${node.name} = [${castExpr} for _ in range(${node.sizeExpr})]`);
+      declaredVars.add(node.name);
     } else if (node.kind === "read_2d_array") {
+      if (isValidIdent(node.rowsExpr) && !declaredVars.has(node.rowsExpr)) {
+        tailLines.push(`${indent}${node.rowsExpr} = int(_next())`);
+        declaredVars.add(node.rowsExpr);
+      }
+      if (isValidIdent(node.colsExpr) && !declaredVars.has(node.colsExpr)) {
+        tailLines.push(`${indent}${node.colsExpr} = int(_next())`);
+        declaredVars.add(node.colsExpr);
+      }
       const castExpr = pyCast(node.elemType, "_next()");
       tailLines.push(`${indent}${node.name} = [[${castExpr} for _ in range(${node.colsExpr})] for _ in range(${node.rowsExpr})]`);
+      declaredVars.add(node.name);
     } else if (node.kind === "invoke") {
       if (node.returnType === "void") {
         tailLines.push(`${indent}${node.funcName}(${node.args.join(", ")})`);

@@ -363,7 +363,7 @@ export function StrictModeGuard({
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#110A07]/95 p-6 backdrop-blur-md">
           <div className="max-w-lg w-full rounded-[6px] border border-[#462E22] border-t-2 border-t-[#CA8A04] bg-[#1D110B] p-8 space-y-5 shadow-[0_8px_32px_rgba(202,138,4,0.25)]">
             <div className="flex items-center gap-3">
-              <div className="flex h-12 w-12 items-center justify-center rounded-[4px] border border-[#581C87] bg-[#581C87]/35 text-[#E9D5FF]">
+              <div className="flex h-12 w-12 items-center justify-center rounded-[4px] border border-[#CA8A04]/50 bg-[#2A1810] text-[#CA8A04]">
                 <ShieldAlert className="h-6 w-6" />
               </div>
               <div>

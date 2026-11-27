@@ -1,18 +1,32 @@
 import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
-import { SESSION_COOKIE_NAME } from "@/lib/auth";
+import { getSessionCookieOptions, SESSION_COOKIE_NAME } from "@/lib/auth";
 import { createSession, registerUser } from "@/lib/db";
-import type { UserRole } from "@/lib/types";
+import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
 
 export async function POST(request: Request) {
   try {
+    const ip = getClientIp(request);
+    const rl = checkRateLimit(`register:${ip}`, 10, 10 * 60 * 1000);
+    if (!rl.allowed) {
+      return NextResponse.json(
+        { error: `Too many registration attempts. Try again in ${rl.retryAfterSec}s.` },
+        { status: 429 }
+      );
+    }
+
     const body = await request.json();
     const name = String(body.name ?? "").trim();
     const email = String(body.email ?? "").trim();
     const password = String(body.password ?? "");
-    const role: UserRole = body.role === "moderator" ? "moderator" : "participant";
 
-    const res = await registerUser({ name, email, password, role });
+    // Never allow self-assigning moderator/admin privileges via public registration
+    const res = await registerUser({
+      name,
+      email,
+      password,
+      role: "participant",
+    });
     if (res.error || !res.user) {
       return NextResponse.json(
         { error: res.error || "Registration failed" },
@@ -22,12 +36,7 @@ export async function POST(request: Request) {
 
     const token = await createSession(res.user.id);
     const cookieStore = await cookies();
-    cookieStore.set(SESSION_COOKIE_NAME, token, {
-      httpOnly: true,
-      sameSite: "lax",
-      path: "/",
-      maxAge: 7 * 24 * 3600,
-    });
+    cookieStore.set(SESSION_COOKIE_NAME, token, getSessionCookieOptions(request));
 
     return NextResponse.json(
       { user: res.user, enrolledContestIds: [] },

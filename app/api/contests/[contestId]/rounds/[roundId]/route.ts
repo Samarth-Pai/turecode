@@ -13,6 +13,7 @@ import {
   canAccessQuestion,
   canManageContest,
   getRoundStatus,
+  sanitizeQuestionForParticipant,
   type Question,
   type Round,
 } from "@/lib/types";
@@ -55,13 +56,27 @@ export async function GET(
     return NextResponse.json({ error: "Round not found" }, { status: 404 });
   }
 
-  const loadedQuestions = await getQuestionsByIds(round.questionIds);
-  const qMap = new Map<string, Question>(loadedQuestions.map((q) => [q.id, q]));
-  const questions = round.questionIds
-    .map((id) => qMap.get(id))
-    .filter((q): q is Question => Boolean(q));
-
   const canManage = canManageContest(session.user, contest);
+  const isEnrolled =
+    canManage ||
+    (session.user
+      ? session.enrolledContestIds.includes(contest.id) ||
+        (contest.enrolledUserIds ?? []).includes(session.user.id)
+      : false);
+  const scheduleStatus = getRoundStatus(round);
+
+  const mayViewRoundQuestions =
+    canManage || (Boolean(session.user) && isEnrolled && scheduleStatus !== "UPCOMING");
+
+  let questions: Question[] = [];
+  if (mayViewRoundQuestions && round.questionIds.length > 0) {
+    const loadedQuestions = await getQuestionsByIds(round.questionIds);
+    const qMap = new Map<string, Question>(loadedQuestions.map((q) => [q.id, q]));
+    questions = round.questionIds
+      .map((id) => qMap.get(id))
+      .filter((q): q is Question => Boolean(q))
+      .map((q) => (canManage ? q : sanitizeQuestionForParticipant(q)));
+  }
 
   return NextResponse.json({
     contest: {
@@ -73,7 +88,7 @@ export async function GET(
     },
     canManage,
     round,
-    scheduleStatus: getRoundStatus(round),
+    scheduleStatus,
     serverNow: Date.now(),
     questions,
   });

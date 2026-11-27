@@ -335,3 +335,75 @@ export function formatDurationSeconds(totalSec: number): string {
   if (hrs === 0) return `${mins}m ${String(rem).padStart(2, "0")}s`;
   return `${hrs}h ${String(mins % 60).padStart(2, "0")}m`;
 }
+
+/**
+ * Strips answer keys, explanations, reference solutions, collaborator emails,
+ * and hidden test-case inputs/outputs before sending questions to participants.
+ */
+export function sanitizeQuestionForParticipant(q: Question): Question {
+  if (q.kind === "mcq") {
+    return {
+      ...q,
+      correctOptionId: "",
+      explanation: undefined,
+      sharedWith: undefined,
+    };
+  }
+  return {
+    ...q,
+    sampleSolutions: undefined,
+    sharedWith: undefined,
+    testCases: q.testCases.map((tc) =>
+      tc.isSample
+        ? tc
+        : {
+            id: tc.id,
+            input: "",
+            expectedOutput: "",
+            isSample: false,
+            points: tc.points,
+          }
+    ),
+  };
+}
+
+/**
+ * Minimal metadata stub for the Contest Lobby (question count & total points only),
+ * preventing premature disclosure of prompts, options, or test cases before a round opens.
+ */
+export function sanitizeQuestionForLobby(q: Question): Question {
+  if (q.kind === "mcq") {
+    return {
+      id: q.id,
+      kind: "mcq",
+      prompt: "",
+      options: [],
+      correctOptionId: "",
+      points: q.points,
+      negativePoints: q.negativePoints,
+      difficulty: q.difficulty,
+      tags: [],
+    };
+  }
+  return {
+    id: q.id,
+    kind: "coding",
+    title: "",
+    difficulty: q.difficulty,
+    points: q.points,
+    description: "",
+    inputFormat: "",
+    constraints: "",
+    outputFormat: "",
+    tags: [],
+    useDslStubs: false,
+    dslSource: "",
+    codeStubs: {
+      c: { head: "", body: "", tail: "" },
+      cpp: { head: "", body: "", tail: "" },
+      java: { head: "", body: "", tail: "" },
+      python: { head: "", body: "", tail: "" },
+    },
+    testCases: [],
+  };
+}
