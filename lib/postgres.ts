@@ -3,7 +3,6 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { sql } from "drizzle-orm";
 import { drizzle, type NodePgDatabase } from "drizzle-orm/node-postgres";
 import { Pool } from "pg";
 import { hashPassword } from "./auth";
@@ -118,15 +117,22 @@ async function runMigrationsAndSeed(pool: Pool, db: DrizzleDb): Promise<void> {
     CREATE TABLE IF NOT EXISTS questions (
       id TEXT PRIMARY KEY,
       kind TEXT NOT NULL,
+      owner_id TEXT,
+      is_global BOOLEAN NOT NULL DEFAULT TRUE,
       data JSONB NOT NULL,
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
+
+    ALTER TABLE questions ADD COLUMN IF NOT EXISTS owner_id TEXT;
+    ALTER TABLE questions ADD COLUMN IF NOT EXISTS is_global BOOLEAN NOT NULL DEFAULT TRUE;
 
     CREATE TABLE IF NOT EXISTS contests (
       id TEXT PRIMARY KEY,
       title TEXT NOT NULL,
       slug TEXT NOT NULL,
       join_code TEXT UNIQUE NOT NULL,
+      invite_token TEXT,
+      visibility TEXT NOT NULL DEFAULT 'public',
       strict_mode BOOLEAN NOT NULL DEFAULT FALSE,
       description TEXT NOT NULL,
       organizer_id TEXT NOT NULL,
@@ -136,6 +142,8 @@ async function runMigrationsAndSeed(pool: Pool, db: DrizzleDb): Promise<void> {
     );
 
     ALTER TABLE contests ADD COLUMN IF NOT EXISTS strict_mode BOOLEAN NOT NULL DEFAULT FALSE;
+    ALTER TABLE contests ADD COLUMN IF NOT EXISTS invite_token TEXT;
+    ALTER TABLE contests ADD COLUMN IF NOT EXISTS visibility TEXT NOT NULL DEFAULT 'public';
 
     CREATE TABLE IF NOT EXISTS proctoring_violations (
       contest_id TEXT NOT NULL REFERENCES contests(id) ON DELETE CASCADE,
@@ -211,73 +219,30 @@ async function runMigrationsAndSeed(pool: Pool, db: DrizzleDb): Promise<void> {
     );
 
     ALTER TABLE coding_submissions ADD COLUMN IF NOT EXISTS time_taken_seconds INTEGER NOT NULL DEFAULT 0;
+
+    CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON sessions(user_id);
+    CREATE INDEX IF NOT EXISTS idx_questions_owner_id ON questions(owner_id);
+    CREATE INDEX IF NOT EXISTS idx_questions_is_global ON questions(is_global);
+    CREATE INDEX IF NOT EXISTS idx_contests_organizer_id ON contests(organizer_id);
+    CREATE INDEX IF NOT EXISTS idx_contests_visibility ON contests(visibility);
+    CREATE INDEX IF NOT EXISTS idx_contests_invite_token ON contests(invite_token);
+    CREATE INDEX IF NOT EXISTS idx_enrollments_user_id ON contest_enrollments(user_id);
+    CREATE INDEX IF NOT EXISTS idx_mcq_subs_contest_round ON mcq_submissions(contest_id, round_id);
+    CREATE INDEX IF NOT EXISTS idx_mcq_subs_user ON mcq_submissions(contest_id, user_id);
+    CREATE INDEX IF NOT EXISTS idx_coding_subs_contest_round ON coding_submissions(contest_id, round_id);
+    CREATE INDEX IF NOT EXISTS idx_coding_subs_user ON coding_submissions(contest_id, user_id);
+
+    UPDATE contests
+    SET invite_token = 'inv-' || substr(md5(id || created_at::text), 1, 16)
+    WHERE invite_token IS NULL;
   `);
 
-  const countRows = await db
-    .select({ cnt: sql<number>`COUNT(*)::int` })
-    .from(schema.users);
+  const existingUser = await db
+    .select({ id: schema.users.id })
+    .from(schema.users)
+    .limit(1);
 
-  if ((countRows[0]?.cnt ?? 0) > 0) {
-    const seed = getInitialSeedData();
-    for (const q of seed.questions) {
-      if (q.kind === "coding") {
-        await db
-          .execute(
-            sql`UPDATE questions
-                SET data = ${JSON.stringify(q)}::jsonb
-                WHERE id = ${q.id}
-                  AND NOT EXISTS (
-                    SELECT 1 FROM jsonb_array_elements(data->'testCases') tc
-                    WHERE tc->>'explanation' IS NOT NULL
-                  )`
-          )
-          .catch(() => undefined);
-      } else {
-        await db
-          .execute(
-            sql`UPDATE questions
-                SET data = ${JSON.stringify(q)}::jsonb
-                WHERE id = ${q.id}
-                  AND data ? 'title'`
-          )
-          .catch(() => undefined);
-      }
-    }
-
-    for (const c of seed.contests) {
-      await db
-        .execute(
-          sql`UPDATE contests
-              SET rounds = ${JSON.stringify(c.rounds)}::jsonb
-              WHERE id = ${c.id}
-                AND NOT EXISTS (
-                  SELECT 1 FROM jsonb_array_elements(rounds) r
-                  WHERE r->>'type' = 'mcq' AND r ? 'sections'
-                )`
-        )
-        .catch(() => undefined);
-    }
-
-    for (const m of seed.mcqSubmissions) {
-      if (m.timeTakenSeconds) {
-        await db
-          .execute(
-            sql`UPDATE mcq_submissions SET time_taken_seconds = ${m.timeTakenSeconds}
-                WHERE id = ${m.id} AND time_taken_seconds = 0`
-          )
-          .catch(() => undefined);
-      }
-    }
-    for (const s of seed.codingSubmissions) {
-      if (s.timeTakenSeconds) {
-        await db
-          .execute(
-            sql`UPDATE coding_submissions SET time_taken_seconds = ${s.timeTakenSeconds}
-                WHERE id = ${s.id} AND time_taken_seconds = 0`
-          )
-          .catch(() => undefined);
-      }
-    }
+  if (existingUser.length > 0) {
     return;
   }
 
@@ -308,7 +273,9 @@ async function runMigrationsAndSeed(pool: Pool, db: DrizzleDb): Promise<void> {
           seed.questions.map((q) => ({
             id: q.id,
             kind: q.kind,
-            data: q,
+            ownerId: q.ownerId ?? null,
+            isGlobal: q.isGlobal ?? true,
+            data: { ...q, isGlobal: q.isGlobal ?? true },
           }))
         )
         .onConflictDoNothing();
@@ -323,6 +290,8 @@ async function runMigrationsAndSeed(pool: Pool, db: DrizzleDb): Promise<void> {
             title: c.title,
             slug: c.slug,
             joinCode: c.joinCode,
+            inviteToken: c.inviteToken ?? `inv-${c.id}-${Date.now().toString(36)}`,
+            visibility: c.visibility ?? "public",
             strictMode: c.strictMode,
             description: c.description,
             organizerId: c.organizerId,
@@ -409,7 +378,12 @@ export async function getDb(): Promise<DrizzleDb> {
       const pool = new Pool({
         connectionString: getConnectionString(),
         connectionTimeoutMillis: 10000,
-        max: 15,
+        idleTimeoutMillis: 20000,
+        keepAlive: true,
+        max: 5,
+      });
+      pool.on("error", (err) => {
+        console.error("[turecode:db] Unexpected pool client error:", err.message);
       });
       const db = drizzle(pool, { schema });
       await runMigrationsAndSeed(pool, db);

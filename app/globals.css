@@ -1,7 +1,9 @@
 @import "tailwindcss";
 
 :root {
+  /* Darker QuestUI Palette (shifted darker than DESIGN.md #1A0F0A / #2C1A10 / #3D2517 / #5C3D2E) */
   --background: #110A07;
+  --surface-inset: #160C08;
   --surface: #1D110B;
   --surface-elevated: #2A1810;
   --border-subtle: #462E22;
@@ -42,25 +44,25 @@ h1, h2, h3, h4, .font-cinzel {
   font-family: var(--font-fira-code), ui-monospace, SFMono-Regular, monospace;
 }
 
-/* QuestUI Surfaces & Elevation */
+/* QuestUI Darker Surfaces & Enchanted Elevation */
 .quest-card {
   background-color: #1D110B;
   border: 1px solid #462E22;
   border-radius: 4px;
-  box-shadow: 0 2px 10px rgba(202, 138, 4, 0.16);
+  box-shadow: 0 2px 8px rgba(202, 138, 4, 0.2);
   transition: box-shadow 300ms ease, border-color 300ms ease, background-color 300ms ease;
 }
 
 .quest-card-elevated {
   background-color: #2A1810;
-  border: 1px solid rgba(202, 138, 4, 0.25);
+  border: 1px solid rgba(202, 138, 4, 0.28);
   border-radius: 4px;
-  box-shadow: 0 4px 18px rgba(202, 138, 4, 0.22);
+  box-shadow: 0 4px 16px rgba(202, 138, 4, 0.25);
 }
 
 .quest-card-interactive:hover {
-  border-color: rgba(202, 138, 4, 0.45);
-  box-shadow: 0 4px 18px rgba(202, 138, 4, 0.25);
+  border-color: rgba(202, 138, 4, 0.55);
+  box-shadow: 0 4px 16px rgba(202, 138, 4, 0.28);
 }
 
 /* QuestUI Scrollbars */

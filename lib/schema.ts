@@ -11,6 +11,7 @@ import {
 import type {
   CodingSubmission,
   CodingTestCaseResult,
+  ContestVisibility,
   LanguageId,
   Question,
   Round,
@@ -42,16 +43,20 @@ export const sessions = pgTable("sessions", {
 export const questions = pgTable("questions", {
   id: text("id").primaryKey(),
   kind: text("kind").$type<Question["kind"]>().notNull(),
+  ownerId: text("owner_id"),
+  isGlobal: boolean("is_global").notNull().default(true),
   data: jsonb("data").$type<Question>().notNull(),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
-/** Contests containing join codes, proctoring mode, and multi-round schedules. */
+/** Contests containing join codes, invite tokens, visibility, proctoring mode, and multi-round schedules. */
 export const contests = pgTable("contests", {
   id: text("id").primaryKey(),
   title: text("title").notNull(),
   slug: text("slug").notNull(),
   joinCode: text("join_code").notNull().unique("contests_join_code_key"),
+  inviteToken: text("invite_token"),
+  visibility: text("visibility").$type<ContestVisibility>().notNull().default("public"),
   strictMode: boolean("strict_mode").notNull().default(false),
   description: text("description").notNull(),
   organizerId: text("organizer_id").notNull(),

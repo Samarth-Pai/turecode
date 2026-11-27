@@ -2,13 +2,13 @@ import { cookies } from "next/headers";
 import { connection, NextRequest, NextResponse } from "next/server";
 import { SESSION_COOKIE_NAME } from "@/lib/auth";
 import {
+  getContestByIdLight,
   getProctoringViolations,
   getSessionData,
-  readDb,
   recordProctoringViolation,
   resetProctoringViolation,
 } from "@/lib/db";
-import { getRoundStatus } from "@/lib/types";
+import { canManageContest, getRoundStatus } from "@/lib/types";
 
 export async function GET(
   request: NextRequest,
@@ -18,15 +18,18 @@ export async function GET(
   const { contestId } = await context.params;
   const cookieStore = await cookies();
   const token = cookieStore.get(SESSION_COOKIE_NAME)?.value;
-  const session = await getSessionData(token);
+  const [session, contest] = await Promise.all([
+    getSessionData(token),
+    getContestByIdLight(contestId),
+  ]);
 
+  const canManage = canManageContest(session.user, contest);
   const userIdParam = request.nextUrl.searchParams.get("userId");
-  const targetUserId =
-    session.user?.role === "moderator"
-      ? userIdParam || undefined
-      : session.user?.id || userIdParam || undefined;
+  const targetUserId = canManage
+    ? userIdParam || undefined
+    : session.user?.id || userIdParam || undefined;
 
-  if (!targetUserId && session.user?.role !== "moderator") {
+  if (!targetUserId && !canManage) {
     return NextResponse.json({ violations: [] });
   }
 
@@ -43,7 +46,10 @@ export async function POST(
     const body = await request.json();
     const cookieStore = await cookies();
     const token = cookieStore.get(SESSION_COOKIE_NAME)?.value;
-    const session = await getSessionData(token);
+    const [session, contest] = await Promise.all([
+      getSessionData(token),
+      getContestByIdLight(contestId),
+    ]);
 
     const userId = session.user?.id || String(body.userId ?? "");
     const reason = String(body.reason ?? "Exited fullscreen or switched tab");
@@ -53,8 +59,6 @@ export async function POST(
     }
 
     // Only count violations while at least one round in this contest is currently ongoing (ACTIVE)
-    const db = await readDb();
-    const contest = db.contests.find((c) => c.id === contestId);
     const hasOngoingRound = Boolean(
       contest?.rounds.some((r) => getRoundStatus(r) === "ACTIVE")
     );
@@ -85,11 +89,14 @@ export async function PATCH(
     const { contestId } = await context.params;
     const cookieStore = await cookies();
     const token = cookieStore.get(SESSION_COOKIE_NAME)?.value;
-    const session = await getSessionData(token);
+    const [session, contest] = await Promise.all([
+      getSessionData(token),
+      getContestByIdLight(contestId),
+    ]);
 
-    if (session.user?.role !== "moderator") {
+    if (!contest || !canManageContest(session.user, contest)) {
       return NextResponse.json(
-        { error: "Only moderators can reset proctoring penalty limits." },
+        { error: "Only the contest organizer or admin can reset proctoring limits." },
         { status: 403 }
       );
     }

@@ -7,21 +7,24 @@ import { CodingRoundArena } from "@/components/CodingRoundArena";
 import { McqRoundArena } from "@/components/McqRoundArena";
 import { useUser } from "@/components/UserContext";
 import { recordServerTime } from "@/lib/server-clock";
-import type {
-  CodingQuestion,
-  MCQQuestion,
-  Question,
-  Round,
-  RoundScheduleStatus,
+import {
+  canManageContest,
+  type CodingQuestion,
+  type MCQQuestion,
+  type Question,
+  type Round,
+  type RoundScheduleStatus,
 } from "@/lib/types";
 
 interface RoundPayload {
   contest: {
     id: string;
     title: string;
+    organizerId: string;
     organizerName: string;
     strictMode?: boolean;
   };
+  canManage?: boolean;
   round: Round;
   scheduleStatus: RoundScheduleStatus;
   serverNow?: number;
@@ -72,7 +75,10 @@ function RoundArenaContent() {
         <p className="font-cinzel text-base font-semibold text-[#F87171]">
           Round not found.
         </p>
-        <Link href={`/contests/${contestId}`} className="font-spectral text-sm text-[#CA8A04] underline">
+        <Link
+          href={`/contests/${contestId}`}
+          className="font-spectral text-sm text-[#CA8A04] underline"
+        >
           Return to Contest
         </Link>
       </div>
@@ -80,19 +86,26 @@ function RoundArenaContent() {
   }
 
   const { contest, round, scheduleStatus, questions } = data;
-  const isModerator = currentUser?.role === "moderator";
-  const isEnrolled = isModerator || enrolledContestIds.includes(contestId);
+  const canManage =
+    Boolean(data.canManage) || canManageContest(currentUser, contest);
+  const isEnrolled = canManage || enrolledContestIds.includes(contestId);
 
   if (!currentUser) {
     return (
       <div className="mx-auto max-w-lg p-12 text-center">
         <div className="rounded-[4px] border border-[#462E22] border-t-2 border-t-[#CA8A04] bg-[#1D110B] p-8 space-y-3 shadow-[0_4px_16px_rgba(202,138,4,0.22)]">
-          <h1 className="font-cinzel text-lg font-bold text-[#F5E6D3]">Sign In Required</h1>
+          <h1 className="font-cinzel text-lg font-bold text-[#F5E6D3]">
+            Sign In Required
+          </h1>
           <p className="font-spectral text-sm text-[#BFA98A]">
-            Please sign in and join <strong className="text-[#F5E6D3]">{contest.title}</strong> with its joining code to access this round.
+            Please sign in and join{" "}
+            <strong className="text-[#F5E6D3]">{contest.title}</strong> with its invite
+            link or joining code to access this round.
           </p>
           <Link
-            href="/login"
+            href={`/login?redirect=${encodeURIComponent(
+              `/contests/${contestId}/rounds/${roundId}`
+            )}`}
             className="inline-block rounded-[4px] border border-[#DAA520] bg-[#CA8A04] px-5 py-2.5 font-cinzel text-xs font-bold uppercase tracking-[1px] text-[#110A07]"
           >
             Sign In
@@ -110,21 +123,22 @@ function RoundArenaContent() {
             Joining Code Required
           </h1>
           <p className="font-spectral text-sm text-[#BFA98A]">
-            Please enter the joining code for{" "}
-            <strong className="text-[#F5E6D3]">{contest.title}</strong> before opening this round.
+            Please enter the joining code or accept the invite link for{" "}
+            <strong className="text-[#F5E6D3]">{contest.title}</strong> before opening
+            this round.
           </p>
           <Link
             href={`/contests/${contestId}`}
             className="inline-block rounded-[4px] border border-[#DAA520] bg-[#CA8A04] px-5 py-2.5 font-cinzel text-xs font-bold uppercase tracking-[1px] text-[#110A07]"
           >
-            Go to Contest Page to Join
+            Go to Contest Lobby
           </Link>
         </div>
       </div>
     );
   }
 
-  if (scheduleStatus === "UPCOMING" && !isModerator) {
+  if (scheduleStatus === "UPCOMING" && !canManage) {
     return (
       <div className="mx-auto max-w-xl p-12 text-center">
         <div className="rounded-[4px] border border-[#462E22] border-t-2 border-t-[#CA8A04] bg-[#1D110B] p-8 space-y-3 shadow-[0_4px_16px_rgba(202,138,4,0.22)]">
@@ -150,6 +164,9 @@ function RoundArenaContent() {
     );
   }
 
+  const effectiveScheduleForArena =
+    canManage && scheduleStatus !== "ACTIVE" ? "ACTIVE" : scheduleStatus;
+
   return (
     <div
       className={
@@ -159,11 +176,11 @@ function RoundArenaContent() {
       }
     >
       <div className="flex min-h-0 flex-1 flex-col">
-        {scheduleStatus !== "ACTIVE" && isModerator && (
+        {scheduleStatus !== "ACTIVE" && canManage && (
           <div className="border-b border-[#CA8A04]/30 bg-[#2A1810] px-4 py-2 text-center font-spectral text-xs text-[#CA8A04]">
-            Moderator Preview Mode — This round is currently <strong>{scheduleStatus}</strong>{" "}
-            ({new Date(round.startTime).toLocaleString()} →{" "}
-            {new Date(round.endTime).toLocaleString()}).
+            Host Preview Mode — This round is currently{" "}
+            <strong>{scheduleStatus}</strong> ({new Date(round.startTime).toLocaleString()}{" "}
+            → {new Date(round.endTime).toLocaleString()}).
           </div>
         )}
 
@@ -173,7 +190,7 @@ function RoundArenaContent() {
             contestTitle={contest.title}
             round={round}
             questions={questions.filter((q): q is MCQQuestion => q.kind === "mcq")}
-            scheduleStatus={scheduleStatus}
+            scheduleStatus={effectiveScheduleForArena}
             serverOffsetMs={serverOffsetMs}
           />
         ) : (
@@ -182,7 +199,7 @@ function RoundArenaContent() {
             contestTitle={contest.title}
             round={round}
             questions={questions.filter((q): q is CodingQuestion => q.kind === "coding")}
-            scheduleStatus={scheduleStatus}
+            scheduleStatus={effectiveScheduleForArena}
             serverOffsetMs={serverOffsetMs}
           />
         )}
@@ -196,7 +213,7 @@ export default function RoundArenaPage() {
     <Suspense
       fallback={
         <div className="p-10 text-center font-spectral text-sm text-[#BFA98A]">
-          Initializing Round Arena...
+          Loading Round Arena...
         </div>
       }
     >

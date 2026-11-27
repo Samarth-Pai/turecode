@@ -1,42 +1,51 @@
 import crypto from "node:crypto";
 import { cookies } from "next/headers";
-import { connection, NextResponse } from "next/server";
+import { connection, NextRequest, NextResponse } from "next/server";
 import { SESSION_COOKIE_NAME } from "@/lib/auth";
-import { generateJoinCode, getSessionData, mutateDb, readDb } from "@/lib/db";
-import type { Contest, Round } from "@/lib/types";
+import {
+  createContestDirect,
+  generateInviteToken,
+  generateJoinCode,
+  getSessionData,
+  listContestsForPortal,
+} from "@/lib/db";
+import type { Contest, ContestVisibility, Round } from "@/lib/types";
 
-export async function GET() {
+export async function GET(request: NextRequest) {
   await connection();
   const cookieStore = await cookies();
   const token = cookieStore.get(SESSION_COOKIE_NAME)?.value;
   const session = await getSessionData(token);
-  const isModerator = session.user?.role === "moderator";
+  const includeQuestions = request.nextUrl.searchParams.get("includeQuestions") === "1";
 
-  const db = await readDb();
-  const sanitizedContests = db.contests.map((c) => ({
-    ...c,
-    joinCode: isModerator ? c.joinCode : "",
-  }));
+  const payload = await listContestsForPortal({
+    user: session.user,
+    enrolledContestIds: session.enrolledContestIds,
+    includeQuestions,
+  });
 
   return NextResponse.json({
-    contests: sanitizedContests,
-    questions: db.questions,
+    ...payload,
     serverNow: Date.now(),
-    stats: {
-      totalContests: db.contests.length,
-      totalQuestions: db.questions.length,
-      totalSubmissions: db.mcqSubmissions.length + db.codingSubmissions.length,
-    },
   });
 }
 
 export async function POST(request: Request) {
   try {
+    const cookieStore = await cookies();
+    const token = cookieStore.get(SESSION_COOKIE_NAME)?.value;
+    const session = await getSessionData(token);
+
+    if (!session.user) {
+      return NextResponse.json(
+        { error: "Please sign in to create a contest." },
+        { status: 401 }
+      );
+    }
+
     const body = await request.json();
     const title = String(body.title ?? "").trim();
     const description = String(body.description ?? "").trim();
-    const organizerId = String(body.organizerId ?? "user-mod-1");
-    const organizerName = String(body.organizerName ?? "Samarth Pai");
     const customJoinCode = String(body.joinCode ?? "")
       .trim()
       .toUpperCase()
@@ -45,6 +54,13 @@ export async function POST(request: Request) {
     if (!title) {
       return NextResponse.json({ error: "Contest title is required" }, { status: 400 });
     }
+
+    const isAdmin = session.user.role === "moderator";
+    const visibility: ContestVisibility = !isAdmin
+      ? "private"
+      : body.visibility === "private"
+      ? "private"
+      : "public";
 
     const contestId = `contest-${crypto.randomUUID().slice(0, 8)}`;
     const slugBase = title
@@ -87,74 +103,26 @@ export async function POST(request: Request) {
         })
       : [];
 
-    const initialMcqIds: string[] = Array.isArray(body.initialMcqQuestionIds)
-      ? body.initialMcqQuestionIds.map(String).filter(Boolean)
-      : [];
-    const initialCodingIds: string[] = Array.isArray(body.initialCodingQuestionIds)
-      ? body.initialCodingQuestionIds.map(String).filter(Boolean)
-      : [];
+    const contestDraft: Contest = {
+      id: contestId,
+      title,
+      slug: slugBase || contestId,
+      joinCode: customJoinCode || generateJoinCode(),
+      inviteToken: generateInviteToken(),
+      visibility,
+      strictMode: Boolean(body.strictMode),
+      description:
+        description ||
+        (visibility === "private"
+          ? "Private invite-only technical assessment and coding arena."
+          : "Multi-round competitive programming and assessment contest."),
+      organizerId: session.user.id,
+      organizerName: session.user.name,
+      createdAt: now.toISOString(),
+      rounds: initialRounds,
+    };
 
-    if (initialRounds.length === 0) {
-      if (initialMcqIds.length > 0) {
-        initialRounds.push({
-          id: `round-${crypto.randomUUID().slice(0, 8)}`,
-          contestId,
-          title: "Round 1: MCQ Screening",
-          description: "Multiple-choice screening round.",
-          type: "mcq",
-          order: initialRounds.length + 1,
-          startTime: now.toISOString(),
-          endTime: later.toISOString(),
-          durationMinutes: 30,
-          questionIds: initialMcqIds,
-          sections: [
-            {
-              id: `sec-${crypto.randomUUID().slice(0, 8)}`,
-              title: "Section A: General",
-              questionIds: initialMcqIds,
-            },
-          ],
-        });
-      }
-      if (initialCodingIds.length > 0) {
-        initialRounds.push({
-          id: `round-${crypto.randomUUID().slice(0, 8)}`,
-          contestId,
-          title: `Round ${initialRounds.length + 1}: Coding Challenge`,
-          description: "Algorithmic coding round in the Rootless Landlock Sandbox.",
-          type: "coding",
-          order: initialRounds.length + 1,
-          startTime: now.toISOString(),
-          endTime: later.toISOString(),
-          durationMinutes: 90,
-          questionIds: initialCodingIds,
-        });
-      }
-    }
-
-    const created = await mutateDb((db) => {
-      let joinCode = customJoinCode || generateJoinCode();
-      while (db.contests.some((c) => c.joinCode.toUpperCase() === joinCode)) {
-        joinCode = generateJoinCode();
-      }
-
-      const contest: Contest = {
-        id: contestId,
-        title,
-        slug: slugBase || contestId,
-        joinCode,
-        strictMode: Boolean(body.strictMode),
-        description:
-          description || "Multi-round competitive programming and assessment contest.",
-        organizerId,
-        organizerName,
-        createdAt: now.toISOString(),
-        rounds: initialRounds,
-      };
-      db.contests.unshift(contest);
-      return contest;
-    });
-
+    const created = await createContestDirect(contestDraft);
     return NextResponse.json({ contest: created }, { status: 201 });
   } catch (err: unknown) {
     return NextResponse.json(

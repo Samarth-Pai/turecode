@@ -1,14 +1,30 @@
 import crypto from "node:crypto";
+import { cookies } from "next/headers";
 import { connection, NextRequest, NextResponse } from "next/server";
+import { SESSION_COOKIE_NAME } from "@/lib/auth";
 import { compileDslToStubs } from "@/lib/dsl";
-import { mutateDb, readDb } from "@/lib/db";
-import type {
-  CodeStubBundle,
-  CodingQuestion,
-  CodingTestCase,
-  LanguageId,
-  MCQOption,
-  MCQQuestion,
+import {
+  deleteQuestionDirect,
+  findCodingDuplicateTitleForUser,
+  findUserByEmailOrHandle,
+  getContestByIdLight,
+  getQuestionById,
+  getQuestionsByIds,
+  getSessionData,
+  listAccessibleQuestions,
+  updateContestDirect,
+  upsertQuestionsDirect,
+} from "@/lib/db";
+import {
+  canEditQuestion,
+  canManageContest,
+  type CodeStubBundle,
+  type CodingQuestion,
+  type CodingTestCase,
+  type LanguageId,
+  type MCQOption,
+  type MCQQuestion,
+  type Question,
 } from "@/lib/types";
 
 interface IncomingMcqPayload {
@@ -22,16 +38,34 @@ interface IncomingMcqPayload {
   explanation?: string;
   sectionName?: string;
   tags?: string[];
+  isGlobal?: boolean;
+  allowModeratorAccess?: boolean;
 }
 
 export async function GET() {
   await connection();
-  const db = await readDb();
-  return NextResponse.json({ questions: db.questions });
+  const cookieStore = await cookies();
+  const token = cookieStore.get(SESSION_COOKIE_NAME)?.value;
+  const session = await getSessionData(token);
+
+  const questions = await listAccessibleQuestions(session.user);
+  return NextResponse.json({ questions });
 }
 
 export async function POST(request: Request) {
   try {
+    const cookieStore = await cookies();
+    const token = cookieStore.get(SESSION_COOKIE_NAME)?.value;
+    const session = await getSessionData(token);
+
+    if (!session.user) {
+      return NextResponse.json(
+        { error: "Please sign in to create or edit questions." },
+        { status: 401 }
+      );
+    }
+
+    const isAdmin = session.user.role === "moderator";
     const body = await request.json();
     const kind = body.kind === "coding" ? "coding" : "mcq";
 
@@ -52,6 +86,12 @@ export async function POST(request: Request) {
       const newSectionTitle =
         typeof body.newSectionTitle === "string" ? body.newSectionTitle.trim() : "";
 
+      const existingIds = items
+        .map((it) => (it.id ? String(it.id) : ""))
+        .filter(Boolean);
+      const existingList = await getQuestionsByIds(existingIds);
+      const existingMap = new Map(existingList.map((q) => [q.id, q]));
+
       const normalizedMcqs: MCQQuestion[] = [];
       for (const item of items) {
         const prompt = String(item.prompt ?? "").trim();
@@ -60,14 +100,48 @@ export async function POST(request: Request) {
 
         if (!prompt || options.length < 2 || !correctOptionId) {
           return NextResponse.json(
-            { error: "Each MCQ requires a prompt, at least 2 options, and correctOptionId." },
+            {
+              error:
+                "Each MCQ requires a prompt, at least 2 options, and correctOptionId.",
+            },
             { status: 400 }
           );
         }
 
+        const qId = item.id
+          ? String(item.id)
+          : `mcq-${crypto.randomUUID().slice(0, 8)}`;
+        const prev = existingMap.get(qId);
+        if (prev && !canEditQuestion(session.user, prev)) {
+          return NextResponse.json(
+            { error: "You do not have permission to edit this MCQ question." },
+            { status: 403 }
+          );
+        }
+
+        const isGlobal = isAdmin
+          ? typeof item.isGlobal === "boolean"
+            ? item.isGlobal
+            : typeof body.isGlobal === "boolean"
+            ? body.isGlobal
+            : prev?.isGlobal ?? false
+          : false;
+
+        const allowModeratorAccess =
+          typeof item.allowModeratorAccess === "boolean"
+            ? item.allowModeratorAccess
+            : typeof body.allowModeratorAccess === "boolean"
+            ? body.allowModeratorAccess
+            : prev?.allowModeratorAccess ?? false;
+
         normalizedMcqs.push({
-          id: item.id ? String(item.id) : `mcq-${crypto.randomUUID().slice(0, 8)}`,
+          id: qId,
           kind: "mcq",
+          ownerId: prev?.ownerId ?? session.user.id,
+          ownerName: prev?.ownerName ?? session.user.name,
+          isGlobal,
+          allowModeratorAccess,
+          sharedWith: prev?.sharedWith ?? [],
           sectionName:
             typeof item.sectionName === "string" && item.sectionName.trim()
               ? item.sectionName.trim()
@@ -94,44 +168,39 @@ export async function POST(request: Request) {
         });
       }
 
-      const saved = await mutateDb((db) => {
-        for (const newMcq of normalizedMcqs) {
-          const idx = db.questions.findIndex((q) => q.id === newMcq.id);
-          if (idx >= 0) {
-            db.questions[idx] = newMcq;
-          } else {
-            db.questions.push(newMcq);
-          }
+      await upsertQuestionsDirect(normalizedMcqs);
 
-          if (body.contestId && body.roundId) {
-            const contest = db.contests.find((c) => c.id === body.contestId);
-            const round = contest?.rounds.find((r) => r.id === body.roundId);
-            if (round && round.type === "mcq") {
-              if (!round.sections) round.sections = [];
+      if (body.contestId && body.roundId) {
+        const targetContest = await getContestByIdLight(String(body.contestId));
+        if (targetContest && canManageContest(session.user, targetContest)) {
+          await updateContestDirect(String(body.contestId), (contest) => {
+            const round = contest.rounds.find((r) => r.id === body.roundId);
+            if (!round || round.type !== "mcq") return;
+            if (!round.sections) round.sections = [];
 
-              let targetSection = sectionId
-                ? round.sections.find((s) => s.id === sectionId)
-                : undefined;
+            let targetSection = sectionId
+              ? round.sections.find((s) => s.id === sectionId)
+              : undefined;
 
-              if (!targetSection && newSectionTitle) {
-                targetSection = {
-                  id: `sec-${crypto.randomUUID().slice(0, 8)}`,
-                  title: newSectionTitle,
-                  questionIds: [],
-                };
-                round.sections.push(targetSection);
-              } else if (!targetSection && round.sections.length === 0) {
-                targetSection = {
-                  id: `sec-${crypto.randomUUID().slice(0, 8)}`,
-                  title: "Section A: General",
-                  questionIds: [...round.questionIds],
-                };
-                round.sections.push(targetSection);
-              } else if (!targetSection) {
-                targetSection = round.sections[0];
-              }
+            if (!targetSection && newSectionTitle) {
+              targetSection = {
+                id: `sec-${crypto.randomUUID().slice(0, 8)}`,
+                title: newSectionTitle,
+                questionIds: [],
+              };
+              round.sections.push(targetSection);
+            } else if (!targetSection && round.sections.length === 0) {
+              targetSection = {
+                id: `sec-${crypto.randomUUID().slice(0, 8)}`,
+                title: "Section A: General",
+                questionIds: [...round.questionIds],
+              };
+              round.sections.push(targetSection);
+            } else if (!targetSection) {
+              targetSection = round.sections[0];
+            }
 
-              newMcq.sectionName = targetSection.title;
+            for (const newMcq of normalizedMcqs) {
               if (!targetSection.questionIds.includes(newMcq.id)) {
                 targetSection.questionIds.push(newMcq.id);
               }
@@ -139,18 +208,17 @@ export async function POST(request: Request) {
                 round.questionIds.push(newMcq.id);
               }
             }
-          }
+          });
         }
-        return normalizedMcqs;
-      });
+      }
 
       return NextResponse.json(
-        { question: saved[0], questions: saved },
+        { question: normalizedMcqs[0], questions: normalizedMcqs },
         { status: 201 }
       );
     }
 
-    // Coding question creation
+    // Coding question creation / update
     const title = String(body.title ?? "").trim();
     const description = String(body.description ?? "").trim();
     const useDslStubs = body.useDslStubs !== false;
@@ -161,6 +229,29 @@ export async function POST(request: Request) {
         { error: "Coding question requires title and description" },
         { status: 400 }
       );
+    }
+
+    const existingCoding = body.id
+      ? await getQuestionById(String(body.id))
+      : null;
+
+    if (existingCoding && !canEditQuestion(session.user, existingCoding)) {
+      return NextResponse.json(
+        { error: "You do not have permission to edit this coding question." },
+        { status: 403 }
+      );
+    }
+
+    if (!body.id) {
+      const duplicate = await findCodingDuplicateTitleForUser(title, session.user);
+      if (duplicate && duplicate.kind === "coding") {
+        return NextResponse.json(
+          {
+            error: `A coding question titled "${duplicate.title}" already exists in your accessible Question Library. Edit the existing question instead.`,
+          },
+          { status: 409 }
+        );
+      }
     }
 
     let codeStubs: Record<LanguageId, CodeStubBundle>;
@@ -209,9 +300,25 @@ export async function POST(request: Request) {
 
     const totalPoints = testCases.reduce((sum, tc) => sum + tc.points, 0);
 
+    const isGlobal = isAdmin
+      ? typeof body.isGlobal === "boolean"
+        ? body.isGlobal
+        : existingCoding?.isGlobal ?? true
+      : false;
+
+    const allowModeratorAccess =
+      typeof body.allowModeratorAccess === "boolean"
+        ? body.allowModeratorAccess
+        : existingCoding?.allowModeratorAccess ?? false;
+
     const newCoding: CodingQuestion = {
       id: body.id ? String(body.id) : `code-${crypto.randomUUID().slice(0, 8)}`,
       kind: "coding",
+      ownerId: existingCoding?.ownerId ?? session.user.id,
+      ownerName: existingCoding?.ownerName ?? session.user.name,
+      isGlobal,
+      allowModeratorAccess,
+      sharedWith: existingCoding?.sharedWith ?? [],
       title,
       difficulty:
         body.difficulty === "Hard"
@@ -238,45 +345,25 @@ export async function POST(request: Request) {
       testCases,
     };
 
-    const saved = await mutateDb((db) => {
-      if (!body.id) {
-        const duplicate = db.questions.find(
-          (q) =>
-            q.kind === "coding" &&
-            q.title.trim().toLowerCase() === title.toLowerCase()
-        );
-        if (duplicate) {
-          return { duplicate: true as const, existingTitle: duplicate.title };
-        }
-      }
+    await upsertQuestionsDirect([newCoding]);
 
-      const idx = db.questions.findIndex((q) => q.id === newCoding.id);
-      if (idx >= 0) {
-        db.questions[idx] = newCoding;
-      } else {
-        db.questions.push(newCoding);
+    if (body.contestId && body.roundId) {
+      const targetContest = await getContestByIdLight(String(body.contestId));
+      if (targetContest && canManageContest(session.user, targetContest)) {
+        await updateContestDirect(String(body.contestId), (contest) => {
+          const round = contest.rounds.find((r) => r.id === body.roundId);
+          if (
+            round &&
+            round.type === "coding" &&
+            !round.questionIds.includes(newCoding.id)
+          ) {
+            round.questionIds.push(newCoding.id);
+          }
+        });
       }
-
-      if (body.contestId && body.roundId) {
-        const contest = db.contests.find((c) => c.id === body.contestId);
-        const round = contest?.rounds.find((r) => r.id === body.roundId);
-        if (round && round.type === "coding" && !round.questionIds.includes(newCoding.id)) {
-          round.questionIds.push(newCoding.id);
-        }
-      }
-      return { duplicate: false as const, question: newCoding };
-    });
-
-    if ("duplicate" in saved && saved.duplicate) {
-      return NextResponse.json(
-        {
-          error: `A coding question titled "${saved.existingTitle}" already exists in the Question Bank. Use Edit on the existing question instead.`,
-        },
-        { status: 409 }
-      );
     }
 
-    return NextResponse.json({ question: saved.question }, { status: 201 });
+    return NextResponse.json({ question: newCoding }, { status: 201 });
   } catch (err: unknown) {
     return NextResponse.json(
       { error: err instanceof Error ? err.message : "Failed to save question" },
@@ -285,8 +372,108 @@ export async function POST(request: Request) {
   }
 }
 
+export async function PATCH(request: Request) {
+  try {
+    const cookieStore = await cookies();
+    const token = cookieStore.get(SESSION_COOKIE_NAME)?.value;
+    const session = await getSessionData(token);
+
+    if (!session.user) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+
+    const body = await request.json();
+    const questionId = String(body.id ?? body.questionId ?? "").trim();
+    if (!questionId) {
+      return NextResponse.json({ error: "questionId is required" }, { status: 400 });
+    }
+
+    const existing = await getQuestionById(questionId);
+    if (!existing) {
+      return NextResponse.json({ error: "Question not found" }, { status: 404 });
+    }
+
+    const isOwner = existing.ownerId === session.user.id;
+    const isAdmin = session.user.role === "moderator";
+
+    if (!isOwner && !isAdmin) {
+      return NextResponse.json(
+        { error: "Only the question creator or admin can manage access settings." },
+        { status: 403 }
+      );
+    }
+
+    const sharedList = [...(existing.sharedWith ?? [])];
+    const updated: Question = {
+      ...existing,
+      sharedWith: sharedList,
+    };
+
+    if (body.action === "toggle_global") {
+      if (!isAdmin) {
+        return NextResponse.json(
+          { error: "Only website admins can publish to the Global Library." },
+          { status: 403 }
+        );
+      }
+      updated.isGlobal = Boolean(body.isGlobal);
+    } else if (body.action === "toggle_moderator_access") {
+      updated.allowModeratorAccess = Boolean(body.allowModeratorAccess);
+    } else if (body.action === "add_collaborator") {
+      const identifier = String(body.identifier ?? "").trim();
+      if (!identifier) {
+        return NextResponse.json(
+          { error: "Enter a user's email address or @handle." },
+          { status: 400 }
+        );
+      }
+      const targetUser = await findUserByEmailOrHandle(identifier);
+      if (!targetUser) {
+        return NextResponse.json(
+          { error: `No registered user found matching "${identifier}".` },
+          { status: 404 }
+        );
+      }
+      if (targetUser.id === updated.ownerId) {
+        return NextResponse.json(
+          { error: "That user is already the creator of this question." },
+          { status: 400 }
+        );
+      }
+      if (!sharedList.some((u) => u.userId === targetUser.id)) {
+        sharedList.push({
+          userId: targetUser.id,
+          name: targetUser.name,
+          handle: targetUser.handle,
+          email: targetUser.email,
+        });
+      }
+      updated.sharedWith = sharedList;
+    } else if (body.action === "remove_collaborator") {
+      const removeId = String(body.userId ?? "").trim();
+      updated.sharedWith = sharedList.filter((u) => u.userId !== removeId);
+    }
+
+    await upsertQuestionsDirect([updated]);
+    return NextResponse.json({ question: updated });
+  } catch (err: unknown) {
+    return NextResponse.json(
+      { error: err instanceof Error ? err.message : "Failed to update question access" },
+      { status: 500 }
+    );
+  }
+}
+
 export async function DELETE(request: NextRequest) {
   try {
+    const cookieStore = await cookies();
+    const token = cookieStore.get(SESSION_COOKIE_NAME)?.value;
+    const session = await getSessionData(token);
+
+    if (!session.user) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+
     let questionId = request.nextUrl.searchParams.get("id")?.trim() || "";
     if (!questionId) {
       const body = await request.json().catch(() => ({}));
@@ -300,28 +487,19 @@ export async function DELETE(request: NextRequest) {
       );
     }
 
-    const removed = await mutateDb((db) => {
-      const idx = db.questions.findIndex((q) => q.id === questionId);
-      if (idx === -1) return false;
-      db.questions.splice(idx, 1);
-
-      for (const contest of db.contests) {
-        for (const round of contest.rounds) {
-          round.questionIds = round.questionIds.filter((id) => id !== questionId);
-          if (round.sections) {
-            for (const sec of round.sections) {
-              sec.questionIds = sec.questionIds.filter((id) => id !== questionId);
-            }
-          }
-        }
-      }
-      return true;
-    });
-
-    if (!removed) {
+    const existing = await getQuestionById(questionId);
+    if (!existing) {
       return NextResponse.json({ error: "Question not found" }, { status: 404 });
     }
 
+    if (!canEditQuestion(session.user, existing)) {
+      return NextResponse.json(
+        { error: "You do not have permission to delete this question." },
+        { status: 403 }
+      );
+    }
+
+    await deleteQuestionDirect(questionId);
     return NextResponse.json({ ok: true });
   } catch (err: unknown) {
     return NextResponse.json(

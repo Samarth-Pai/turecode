@@ -277,12 +277,12 @@ export function CodeEditor({
         "&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection":
           {
             backgroundColor: isDark
-              ? "rgba(202, 138, 4, 0.25)"
-              : "rgba(202, 138, 4, 0.28)",
+              ? "rgba(202,138,4, 0.25)"
+              : "rgba(202,138,4, 0.28)",
           },
         ".cm-activeLine": {
           backgroundColor: isDark
-            ? "rgba(202, 138, 4, 0.06)"
+            ? "rgba(202,138,4, 0.06)"
             : "rgba(184, 120, 10, 0.08)",
         },
         ".cm-gutters": {
@@ -310,7 +310,7 @@ export function CodeEditor({
           color: isDark ? "#DAA520" : "#92400E",
         },
         "&.cm-focused .cm-matchingBracket, &.cm-focused .cm-nonmatchingBracket": {
-          backgroundColor: "rgba(202, 138, 4, 0.22)",
+          backgroundColor: "rgba(202,138,4, 0.22)",
           outline: "1px solid rgba(218, 165, 32, 0.5)",
         },
       },

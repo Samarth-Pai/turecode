@@ -25,9 +25,9 @@ const firaCode = Fira_Code({
 });
 
 export const metadata: Metadata = {
-  title: "TureCode — Trials & Coding Arenas",
+  title: "TureCode — Trials, Private Contests & Coding Arenas",
   description:
-    "Multi-round technical contest arena with strict proctoring, DSL code stubs, and sandboxed C/C++/Java/Python execution.",
+    "Host private invite-only contests or compete in multi-round MCQ and algorithmic trials powered by a rootless C/C++/Java/Python sandbox.",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {

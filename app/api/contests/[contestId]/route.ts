@@ -1,34 +1,62 @@
 import crypto from "node:crypto";
 import { cookies } from "next/headers";
-import { connection, NextResponse } from "next/server";
+import { connection, NextRequest, NextResponse } from "next/server";
 import { SESSION_COOKIE_NAME } from "@/lib/auth";
 import {
-  computeLeaderboard,
+  deleteContestDirect,
+  generateInviteToken,
   generateJoinCode,
+  getContestByIdLight,
+  getQuestionsByIds,
   getSessionData,
-  mutateDb,
-  readDb,
+  updateContestDirect,
 } from "@/lib/db";
-import type { Question, Round } from "@/lib/types";
+import { canManageContest, type Question, type Round } from "@/lib/types";
 
 export async function GET(
-  _req: Request,
+  request: NextRequest,
   context: { params: Promise<{ contestId: string }> }
 ) {
   await connection();
   const { contestId } = await context.params;
+  const lightMode = request.nextUrl.searchParams.get("light") === "1";
+
   const cookieStore = await cookies();
   const token = cookieStore.get(SESSION_COOKIE_NAME)?.value;
-  const session = await getSessionData(token);
-  const isModerator = session.user?.role === "moderator";
+  const [session, contest] = await Promise.all([
+    getSessionData(token),
+    getContestByIdLight(contestId),
+  ]);
 
-  const db = await readDb();
-  const contest = db.contests.find((c) => c.id === contestId);
   if (!contest) {
     return NextResponse.json({ error: "Contest not found" }, { status: 404 });
   }
 
-  const qMap = new Map<string, Question>(db.questions.map((q) => [q.id, q]));
+  const canManage = canManageContest(session.user, contest);
+  const isEnrolled =
+    canManage ||
+    (session.user
+      ? session.enrolledContestIds.includes(contest.id) ||
+        (contest.enrolledUserIds ?? []).includes(session.user.id)
+      : false);
+
+  if (lightMode) {
+    return NextResponse.json({
+      contest: {
+        ...contest,
+        joinCode: canManage ? contest.joinCode : "",
+        inviteToken: canManage ? contest.inviteToken : undefined,
+      },
+      canManage,
+      isEnrolled,
+      serverNow: Date.now(),
+    });
+  }
+
+  const allQIds = contest.rounds.flatMap((r) => r.questionIds);
+  const roundQuestions = await getQuestionsByIds(allQIds);
+  const qMap = new Map<string, Question>(roundQuestions.map((q) => [q.id, q]));
+
   const populatedRounds = contest.rounds
     .slice()
     .sort((a, b) => a.order - b.order)
@@ -39,24 +67,16 @@ export async function GET(
         .filter((q): q is Question => Boolean(q)),
     }));
 
-  const leaderboard = computeLeaderboard(db, contestId);
-  const isEnrolled =
-    isModerator ||
-    (session.user
-      ? (contest.enrolledUserIds ?? []).includes(session.user.id)
-      : false);
-
   return NextResponse.json({
     contest: {
       ...contest,
-      joinCode: isModerator ? contest.joinCode : "",
+      joinCode: canManage ? contest.joinCode : "",
+      inviteToken: canManage ? contest.inviteToken : undefined,
       rounds: populatedRounds,
     },
+    canManage,
     isEnrolled,
     serverNow: Date.now(),
-    leaderboard: leaderboard.entries,
-    maxPossibleScore: leaderboard.maxPossibleScore,
-    questionBank: db.questions,
   });
 }
 
@@ -66,12 +86,27 @@ export async function PATCH(
 ) {
   try {
     const { contestId } = await context.params;
+    const cookieStore = await cookies();
+    const token = cookieStore.get(SESSION_COOKIE_NAME)?.value;
+    const [session, existing] = await Promise.all([
+      getSessionData(token),
+      getContestByIdLight(contestId),
+    ]);
+
+    if (!existing) {
+      return NextResponse.json({ error: "Contest not found" }, { status: 404 });
+    }
+    if (!canManageContest(session.user, existing)) {
+      return NextResponse.json(
+        { error: "You do not have permission to manage this contest." },
+        { status: 403 }
+      );
+    }
+
     const body = await request.json();
+    const isAdmin = session.user?.role === "moderator";
 
-    const updated = await mutateDb((db) => {
-      const contest = db.contests.find((c) => c.id === contestId);
-      if (!contest) return null;
-
+    const updated = await updateContestDirect(contestId, (contest) => {
       if (typeof body.title === "string" && body.title.trim()) {
         contest.title = body.title.trim();
       }
@@ -81,13 +116,17 @@ export async function PATCH(
       if (typeof body.strictMode === "boolean") {
         contest.strictMode = body.strictMode;
       }
+      if (
+        isAdmin &&
+        (body.visibility === "public" || body.visibility === "private")
+      ) {
+        contest.visibility = body.visibility;
+      }
 
       if (body.action === "regenerate_join_code") {
-        let nextCode = generateJoinCode();
-        while (db.contests.some((c) => c.id !== contestId && c.joinCode === nextCode)) {
-          nextCode = generateJoinCode();
-        }
-        contest.joinCode = nextCode;
+        contest.joinCode = generateJoinCode();
+      } else if (body.action === "regenerate_invite_token") {
+        contest.inviteToken = generateInviteToken();
       } else if (typeof body.joinCode === "string" && body.joinCode.trim()) {
         const cleaned = body.joinCode
           .trim()
@@ -156,13 +195,24 @@ export async function DELETE(
   context: { params: Promise<{ contestId: string }> }
 ) {
   const { contestId } = await context.params;
-  const removed = await mutateDb((db) => {
-    const idx = db.contests.findIndex((c) => c.id === contestId);
-    if (idx === -1) return false;
-    db.contests.splice(idx, 1);
-    return true;
-  });
+  const cookieStore = await cookies();
+  const token = cookieStore.get(SESSION_COOKIE_NAME)?.value;
+  const [session, existing] = await Promise.all([
+    getSessionData(token),
+    getContestByIdLight(contestId),
+  ]);
 
+  if (!existing) {
+    return NextResponse.json({ error: "Contest not found" }, { status: 404 });
+  }
+  if (!canManageContest(session.user, existing)) {
+    return NextResponse.json(
+      { error: "You do not have permission to delete this contest." },
+      { status: 403 }
+    );
+  }
+
+  const removed = await deleteContestDirect(contestId);
   if (!removed) {
     return NextResponse.json({ error: "Contest not found" }, { status: 404 });
   }

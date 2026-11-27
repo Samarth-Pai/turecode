@@ -32,12 +32,30 @@ export interface DbUser extends User {
   passwordHash: string;
 }
 
+export interface SharedQuestionUser {
+  userId: string;
+  name: string;
+  handle: string;
+  email: string;
+}
+
+export interface QuestionAccessFields {
+  ownerId?: string;
+  ownerName?: string;
+  /** True when published to the platform-wide Global Question Library by an admin. */
+  isGlobal?: boolean;
+  /** For user-created questions: whether the website admin (moderator) is granted access. */
+  allowModeratorAccess?: boolean;
+  /** Collaborators / other users explicitly granted access to use this question. */
+  sharedWith?: SharedQuestionUser[];
+}
+
 export interface MCQOption {
   id: string;
   text: string;
 }
 
-export interface MCQQuestion {
+export interface MCQQuestion extends QuestionAccessFields {
   id: string;
   kind: "mcq";
   /** Optional legacy label; MCQs primarily live inside round sections without individual titles. */
@@ -62,7 +80,7 @@ export interface CodingTestCase {
   explanation?: string;
 }
 
-export interface CodingQuestion {
+export interface CodingQuestion extends QuestionAccessFields {
   id: string;
   kind: "coding";
   title: string;
@@ -85,6 +103,8 @@ export type Question = MCQQuestion | CodingQuestion;
 export type RoundType = "mcq" | "coding";
 
 export type RoundScheduleStatus = "UPCOMING" | "ACTIVE" | "ENDED";
+
+export type ContestVisibility = "public" | "private";
 
 export interface McqSection {
   id: string;
@@ -112,6 +132,8 @@ export interface Contest {
   title: string;
   slug: string;
   joinCode: string;
+  inviteToken?: string;
+  visibility?: ContestVisibility;
   strictMode: boolean;
   description: string;
   organizerId: string;
@@ -240,6 +262,42 @@ export interface DatabaseSchema {
   codingSubmissions: CodingSubmission[];
   questionAttempts?: QuestionAttempt[];
   scoreOverrides?: ScoreOverride[];
+}
+
+export function isGlobalQuestion(q: Question): boolean {
+  if (typeof q.isGlobal === "boolean") return q.isGlobal;
+  return !q.ownerId;
+}
+
+export function canManageContest(
+  user: Pick<User, "id" | "role"> | null | undefined,
+  contest: Pick<Contest, "organizerId"> | null | undefined
+): boolean {
+  if (!user || !contest) return false;
+  return user.role === "moderator" || contest.organizerId === user.id;
+}
+
+export function canAccessQuestion(
+  user: Pick<User, "id" | "role"> | null | undefined,
+  q: Question
+): boolean {
+  if (isGlobalQuestion(q)) return true;
+  if (!user) return false;
+  if (q.ownerId === user.id) return true;
+  if (user.role === "moderator" && Boolean(q.allowModeratorAccess)) return true;
+  return (q.sharedWith ?? []).some((s) => s.userId === user.id);
+}
+
+export function canEditQuestion(
+  user: Pick<User, "id" | "role"> | null | undefined,
+  q: Question
+): boolean {
+  if (!user) return false;
+  if (q.ownerId === user.id) return true;
+  if (user.role === "moderator" && (isGlobalQuestion(q) || Boolean(q.allowModeratorAccess))) {
+    return true;
+  }
+  return false;
 }
 
 export function getRoundStatus(

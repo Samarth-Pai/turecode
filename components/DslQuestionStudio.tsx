@@ -1,7 +1,8 @@
 "use client";
 
-import { Download, FileArchive, Upload } from "lucide-react";
+import { Download, FileArchive, Globe, ShieldCheck, Upload } from "lucide-react";
 import React, { useRef, useState } from "react";
+import { useUser } from "@/components/UserContext";
 import { compileDslToStubs, DSL_PRESETS, type DslCompileResult } from "@/lib/dsl";
 import {
   buildSampleHackerRankZip,
@@ -30,7 +31,15 @@ export function DslQuestionStudio({
   onCreated,
   onStartNew,
 }: DslQuestionStudioProps) {
+  const { currentUser } = useUser();
+  const isAdmin = currentUser?.role === "moderator";
   const [questionId, setQuestionId] = useState<string | undefined>(initialQuestion?.id);
+  const [isGlobal, setIsGlobal] = useState<boolean>(
+    initialQuestion?.isGlobal ?? isAdmin
+  );
+  const [allowModeratorAccess, setAllowModeratorAccess] = useState<boolean>(
+    initialQuestion?.allowModeratorAccess ?? false
+  );
   const [title, setTitle] = useState(initialQuestion?.title ?? "Two Sum Pair Check");
   const [difficulty, setDifficulty] = useState<"Easy" | "Medium" | "Hard">(
     initialQuestion?.difficulty ?? "Easy"
@@ -241,6 +250,8 @@ export function DslQuestionStudio({
         body: JSON.stringify({
           ...(questionId ? { id: questionId } : {}),
           kind: "coding",
+          isGlobal: isAdmin ? isGlobal : false,
+          allowModeratorAccess,
           title,
           difficulty,
           description,
@@ -292,15 +303,40 @@ export function DslQuestionStudio({
               Define problem details, generate C/C++/Java/Python DSL stubs, and add sample test case explanations.
             </p>
           </div>
-          {questionId && onStartNew && (
-            <button
-              type="button"
-              onClick={onStartNew}
-              className="rounded-[4px] border border-[#CA8A04]/60 bg-[#2A1810] px-3 py-1.5 font-cinzel text-xs font-semibold uppercase tracking-[0.5px] text-[#CA8A04] hover:border-[#DAA520] cursor-pointer"
-            >
-              + Create New Problem Instead
-            </button>
-          )}
+          <div className="flex flex-wrap items-center gap-3">
+            {isAdmin ? (
+              <label className="inline-flex items-center gap-2 rounded-[4px] border border-[#22C55E]/40 bg-[#22C55E]/10 px-3 py-1.5 font-cinzel text-[11px] font-semibold uppercase tracking-[0.5px] text-[#22C55E] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={isGlobal}
+                  onChange={(e) => setIsGlobal(e.target.checked)}
+                  className="accent-[#CA8A04]"
+                />
+                <Globe className="h-3.5 w-3.5" />
+                Publish in Global Library
+              </label>
+            ) : (
+              <label className="inline-flex items-center gap-2 rounded-[4px] border border-[#CA8A04]/50 bg-[#CA8A04]/10 px-3 py-1.5 font-cinzel text-[11px] font-semibold uppercase tracking-[0.5px] text-[#CA8A04] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={allowModeratorAccess}
+                  onChange={(e) => setAllowModeratorAccess(e.target.checked)}
+                  className="accent-[#CA8A04]"
+                />
+                <ShieldCheck className="h-3.5 w-3.5" />
+                Grant Website Admin Access
+              </label>
+            )}
+            {questionId && onStartNew && (
+              <button
+                type="button"
+                onClick={onStartNew}
+                className="rounded-[4px] border border-[#462E22] bg-[#110A07] px-3 py-1.5 font-cinzel text-[11px] font-semibold uppercase tracking-[0.5px] text-[#F5E6D3] hover:border-[#CA8A04] cursor-pointer"
+              >
+                + Create New Problem Instead
+              </button>
+            )}
+          </div>
 
           <label className="flex items-center gap-2 rounded-[4px] border border-[#462E22] bg-[#110A07] px-3 py-1.5 font-cinzel text-xs font-semibold text-[#F5E6D3] cursor-pointer">
             <input

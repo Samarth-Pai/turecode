@@ -1,7 +1,13 @@
 import { cookies } from "next/headers";
 import { NextRequest, NextResponse } from "next/server";
 import { SESSION_COOKIE_NAME } from "@/lib/auth";
-import { clearScoreOverride, getSessionData, setScoreOverride } from "@/lib/db";
+import {
+  clearScoreOverride,
+  getContestByIdLight,
+  getSessionData,
+  setScoreOverride,
+} from "@/lib/db";
+import { canManageContest } from "@/lib/types";
 
 export async function POST(
   request: NextRequest,
@@ -11,11 +17,17 @@ export async function POST(
     const { contestId } = await context.params;
     const cookieStore = await cookies();
     const token = cookieStore.get(SESSION_COOKIE_NAME)?.value;
-    const session = await getSessionData(token);
+    const [session, contest] = await Promise.all([
+      getSessionData(token),
+      getContestByIdLight(contestId),
+    ]);
 
-    if (session.user?.role !== "moderator") {
+    if (!contest) {
+      return NextResponse.json({ error: "Contest not found" }, { status: 404 });
+    }
+    if (!canManageContest(session.user, contest) || !session.user) {
       return NextResponse.json(
-        { error: "Only contest moderators can modify participant scores." },
+        { error: "Only the contest organizer or admin can modify scores." },
         { status: 403 }
       );
     }
@@ -59,11 +71,17 @@ export async function DELETE(
     const { contestId } = await context.params;
     const cookieStore = await cookies();
     const token = cookieStore.get(SESSION_COOKIE_NAME)?.value;
-    const session = await getSessionData(token);
+    const [session, contest] = await Promise.all([
+      getSessionData(token),
+      getContestByIdLight(contestId),
+    ]);
 
-    if (session.user?.role !== "moderator") {
+    if (!contest) {
+      return NextResponse.json({ error: "Contest not found" }, { status: 404 });
+    }
+    if (!canManageContest(session.user, contest)) {
       return NextResponse.json(
-        { error: "Only contest moderators can revert scores." },
+        { error: "Only the contest organizer or admin can revert scores." },
         { status: 403 }
       );
     }

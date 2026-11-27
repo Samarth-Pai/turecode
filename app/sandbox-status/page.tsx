@@ -78,14 +78,14 @@ export default function SandboxStatusPage() {
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <div className="flex items-center gap-2 font-cinzel text-xs uppercase tracking-[1px] text-[#BFA98A]">
-            <Link href="/moderator" className="hover:text-[#F5E6D3] transition-colors">
-              Moderator Studio
+            <Link href="/" className="hover:text-[#F5E6D3] transition-colors">
+              Realm Hub
             </Link>
             <span className="text-[#462E22]">/</span>
             <span className="text-[#CA8A04]">Sandbox Health</span>
           </div>
           <h1 className="font-cinzel text-2xl font-bold text-[#F5E6D3] mt-0.5">
-            Rootless Code Sandbox Health & Benchmark
+            Rootless Code Sandbox Health &amp; Benchmark
           </h1>
         </div>
 
@@ -139,7 +139,7 @@ export default function SandboxStatusPage() {
 
         <div className="rounded-[4px] border border-[#462E22] border-t-2 border-t-[#CA8A04] bg-[#1D110B] p-5 space-y-3 shadow-[0_8px_24px_rgba(0,0,0,0.45)]">
           <h2 className="font-cinzel text-xs font-bold uppercase tracking-[1px] text-[#BFA98A]">
-            Kernel Isolation & Resource Bounds
+            Kernel Isolation &amp; Resource Bounds
           </h2>
           <dl className="space-y-2 text-xs">
             <div className="flex justify-between gap-3 border-b border-[#462E22] pb-1.5">
@@ -196,7 +196,7 @@ export default function SandboxStatusPage() {
               type="button"
               onClick={runBenchmark}
               disabled={running}
-              className="rounded-[4px] border border-[#DAA520] bg-[#CA8A04] px-4 py-2 font-cinzel text-xs font-bold uppercase tracking-[0.5px] text-[#110A07] hover:bg-[#B8780A] disabled:opacity-50 transition-colors duration-300 cursor-pointer"
+              className="rounded-[4px] border border-[#DAA520] bg-[#CA8A04] px-4 py-2 font-cinzel text-xs font-bold uppercase tracking-[0.5px] text-[#110A07] hover:bg-[#B8780A] disabled:opacity-35 transition-colors duration-300 cursor-pointer"
             >
               {running ? "Running Burst..." : "Run Concurrent Test"}
             </button>
@@ -204,39 +204,37 @@ export default function SandboxStatusPage() {
         </div>
 
         {bench && (
-          <div className="space-y-4 pt-2">
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-              <div className="rounded-[4px] border border-[#462E22] bg-[#110A07] p-3">
-                <div className="font-cinzel text-[10px] uppercase tracking-[1px] text-[#BFA98A]">
-                  Success Rate
-                </div>
-                <div className="font-fira text-lg font-bold text-[#22C55E] mt-0.5">
-                  {bench.successCount} / {bench.concurrency}
-                </div>
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 pt-2">
+            <div className="rounded-[4px] border border-[#462E22] bg-[#110A07] p-3">
+              <div className="font-cinzel text-[10px] uppercase tracking-[1px] text-[#BFA98A]">
+                Success Rate
               </div>
-              <div className="rounded-[4px] border border-[#462E22] bg-[#110A07] p-3">
-                <div className="font-cinzel text-[10px] uppercase tracking-[1px] text-[#BFA98A]">
-                  Wall Time
-                </div>
-                <div className="font-fira text-lg font-bold text-[#F5E6D3] mt-0.5">
-                  {bench.totalWallMs} ms
-                </div>
+              <div className="font-fira text-lg font-bold text-[#22C55E] mt-0.5">
+                {bench.successCount} / {bench.concurrency}
               </div>
-              <div className="rounded-[4px] border border-[#462E22] bg-[#110A07] p-3">
-                <div className="font-cinzel text-[10px] uppercase tracking-[1px] text-[#BFA98A]">
-                  Throughput
-                </div>
-                <div className="font-fira text-lg font-bold text-[#CA8A04] mt-0.5">
-                  {bench.throughputRps} jobs/sec
-                </div>
+            </div>
+            <div className="rounded-[4px] border border-[#462E22] bg-[#110A07] p-3">
+              <div className="font-cinzel text-[10px] uppercase tracking-[1px] text-[#BFA98A]">
+                Wall Time
               </div>
-              <div className="rounded-[4px] border border-[#462E22] bg-[#110A07] p-3">
-                <div className="font-cinzel text-[10px] uppercase tracking-[1px] text-[#BFA98A]">
-                  Errors
-                </div>
-                <div className="font-fira text-lg font-bold text-[#F5E6D3] mt-0.5">
-                  {bench.errorCount}
-                </div>
+              <div className="font-fira text-lg font-bold text-[#F5E6D3] mt-0.5">
+                {bench.totalWallMs} ms
+              </div>
+            </div>
+            <div className="rounded-[4px] border border-[#462E22] bg-[#110A07] p-3">
+              <div className="font-cinzel text-[10px] uppercase tracking-[1px] text-[#BFA98A]">
+                Throughput
+              </div>
+              <div className="font-fira text-lg font-bold text-[#CA8A04] mt-0.5">
+                {bench.throughputRps} jobs/sec
+              </div>
+            </div>
+            <div className="rounded-[4px] border border-[#462E22] bg-[#110A07] p-3">
+              <div className="font-cinzel text-[10px] uppercase tracking-[1px] text-[#BFA98A]">
+                Errors
+              </div>
+              <div className="font-fira text-lg font-bold text-[#F5E6D3] mt-0.5">
+                {bench.errorCount}
               </div>
             </div>
           </div>

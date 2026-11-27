@@ -1,26 +1,16 @@
-import { execSync } from "node:child_process";
-import { closeDb, getDb, getPool } from "./postgres";
+import { closeDb, getDb } from "./postgres";
 
 async function main() {
-  const pool = await getPool();
   try {
-    const res = await pool.query<{ version: string }>("SELECT version()");
-    const version = res.rows[0]?.version || "";
-
-    if (version.toLowerCase().includes("cockroachdb")) {
-      // drizzle-kit's PostgreSQL catalog introspection is incompatible with CockroachDB;
-      // getDb() / getPool() already executes idempotent DDL migrations for all schema tables.
-      await getDb();
-      console.log(
-        "[turecode:db] CockroachDB detected — schema tables and columns synced via Drizzle DDL."
-      );
-      return;
-    }
+    // getDb() executes idempotent CREATE TABLE IF NOT EXISTS, ALTER TABLE ADD COLUMN IF NOT EXISTS,
+    // and CREATE INDEX IF NOT EXISTS across PostgreSQL, Supabase Pooler, TiDB Cloud, and CockroachDB.
+    await getDb();
+    console.log(
+      "[turecode:db] Schema tables, columns, and free-tier indexes synced successfully."
+    );
   } finally {
     await closeDb();
   }
-
-  execSync("bunx drizzle-kit push", { stdio: "inherit" });
 }
 
 main().catch((err) => {

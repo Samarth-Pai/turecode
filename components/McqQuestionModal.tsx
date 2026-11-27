@@ -1,8 +1,9 @@
 "use client";
 
-import { Plus, Trash2 } from "lucide-react";
+import { Globe, Plus, ShieldCheck, Trash2 } from "lucide-react";
 import React, { useState } from "react";
 import { LatexText } from "@/components/LatexText";
+import { useUser } from "@/components/UserContext";
 import type { MCQQuestion, McqSection } from "@/lib/types";
 
 interface McqQuestionModalProps {
@@ -56,7 +57,15 @@ export function McqQuestionModal({
   onClose,
   onSaved,
 }: McqQuestionModalProps) {
+  const { currentUser } = useUser();
+  const isAdmin = currentUser?.role === "moderator";
   const isEditing = Boolean(editingQuestion);
+  const [isGlobal, setIsGlobal] = useState<boolean>(
+    editingQuestion?.isGlobal ?? (isAdmin && !contestId)
+  );
+  const [allowModeratorAccess, setAllowModeratorAccess] = useState<boolean>(
+    editingQuestion?.allowModeratorAccess ?? false
+  );
   const resolvedSection =
     sections.find((s) => s.id === defaultSectionId) ?? sections[0];
   const targetSectionId = defaultSectionId || resolvedSection?.id;
@@ -136,6 +145,8 @@ export function McqQuestionModal({
           roundId,
           sectionId: targetSectionId,
           newSectionTitle: targetSectionId ? undefined : targetSectionTitle,
+          isGlobal: isAdmin ? isGlobal : false,
+          allowModeratorAccess,
           questions: drafts.map((d) => ({
             ...(d.existingId ? { id: d.existingId } : {}),
             prompt: d.prompt,
@@ -230,6 +241,32 @@ export function McqQuestionModal({
             >
               {showPreview ? "Hide LaTeX Preview" : "Show LaTeX Preview"}
             </button>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-[4px] border border-[#462E22] bg-[#110A07] px-3.5 py-2 text-xs">
+            {isAdmin ? (
+              <label className="inline-flex items-center gap-2 font-cinzel text-[11px] font-semibold uppercase tracking-[0.5px] text-[#22C55E] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={isGlobal}
+                  onChange={(e) => setIsGlobal(e.target.checked)}
+                  className="accent-[#CA8A04]"
+                />
+                <Globe className="h-3.5 w-3.5" />
+                Publish in Global Question Library (usable by all contest hosts)
+              </label>
+            ) : (
+              <label className="inline-flex items-center gap-2 font-cinzel text-[11px] font-semibold uppercase tracking-[0.5px] text-[#CA8A04] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={allowModeratorAccess}
+                  onChange={(e) => setAllowModeratorAccess(e.target.checked)}
+                  className="accent-[#CA8A04]"
+                />
+                <ShieldCheck className="h-3.5 w-3.5" />
+                Grant Website Admin (Moderator) access to these MCQ(s)
+              </label>
+            )}
           </div>
 
           {/* Active Draft Fields */}

@@ -18,6 +18,9 @@ interface UserContextValue {
   joinContestByCode: (
     joinCode: string
   ) => Promise<{ ok: boolean; contestId?: string; contestTitle?: string; error?: string }>;
+  acceptContestInvite: (
+    token: string
+  ) => Promise<{ ok: boolean; contestId?: string; contestTitle?: string; error?: string }>;
   refreshSession: () => Promise<void>;
 }
 
@@ -29,6 +32,7 @@ const UserContext = createContext<UserContextValue>({
   register: async () => ({ ok: false }),
   logout: async () => undefined,
   joinContestByCode: async () => ({ ok: false }),
+  acceptContestInvite: async () => ({ ok: false }),
   refreshSession: async () => undefined,
 });
 
@@ -127,6 +131,24 @@ export function UserProvider({ children }: { children: React.ReactNode }) {
     };
   }, []);
 
+  const acceptContestInvite = useCallback(async (token: string) => {
+    const res = await fetch("/api/contests/invite", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      return { ok: false, error: data.error || "Invalid invite link" };
+    }
+    setEnrolledContestIds(data.enrolledContestIds ?? []);
+    return {
+      ok: true,
+      contestId: data.contest?.id,
+      contestTitle: data.contest?.title,
+    };
+  }, []);
+
   return (
     <UserContext.Provider
       value={{
@@ -137,6 +159,7 @@ export function UserProvider({ children }: { children: React.ReactNode }) {
         register,
         logout,
         joinContestByCode,
+        acceptContestInvite,
         refreshSession,
       }}
     >

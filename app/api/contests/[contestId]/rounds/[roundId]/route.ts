@@ -1,10 +1,24 @@
 import crypto from "node:crypto";
+import { cookies } from "next/headers";
 import { connection, NextResponse } from "next/server";
-import { mutateDb, readDb } from "@/lib/db";
-import { getRoundStatus, type Question, type Round } from "@/lib/types";
+import { SESSION_COOKIE_NAME } from "@/lib/auth";
+import {
+  getContestByIdLight,
+  getQuestionById,
+  getQuestionsByIds,
+  getSessionData,
+  updateContestDirect,
+} from "@/lib/db";
+import {
+  canAccessQuestion,
+  canManageContest,
+  getRoundStatus,
+  type Question,
+  type Round,
+} from "@/lib/types";
 
 function syncQuestionIdsWithSections(round: Round) {
-  if (round.type !== "mcq" || !round.sections || round.sections.length === 0) return;
+  if (round.type !== "mcq" || !round.sections) return;
   const seen = new Set<string>();
   const ordered: string[] = [];
   for (const sec of round.sections) {
@@ -15,12 +29,6 @@ function syncQuestionIdsWithSections(round: Round) {
       return true;
     });
   }
-  for (const id of round.questionIds) {
-    if (!seen.has(id)) {
-      seen.add(id);
-      ordered.push(id);
-    }
-  }
   round.questionIds = ordered;
 }
 
@@ -30,8 +38,14 @@ export async function GET(
 ) {
   await connection();
   const { contestId, roundId } = await context.params;
-  const db = await readDb();
-  const contest = db.contests.find((c) => c.id === contestId);
+  const cookieStore = await cookies();
+  const token = cookieStore.get(SESSION_COOKIE_NAME)?.value;
+
+  const [session, contest] = await Promise.all([
+    getSessionData(token),
+    getContestByIdLight(contestId),
+  ]);
+
   if (!contest) {
     return NextResponse.json({ error: "Contest not found" }, { status: 404 });
   }
@@ -41,18 +55,23 @@ export async function GET(
     return NextResponse.json({ error: "Round not found" }, { status: 404 });
   }
 
-  const qMap = new Map<string, Question>(db.questions.map((q) => [q.id, q]));
+  const loadedQuestions = await getQuestionsByIds(round.questionIds);
+  const qMap = new Map<string, Question>(loadedQuestions.map((q) => [q.id, q]));
   const questions = round.questionIds
     .map((id) => qMap.get(id))
     .filter((q): q is Question => Boolean(q));
+
+  const canManage = canManageContest(session.user, contest);
 
   return NextResponse.json({
     contest: {
       id: contest.id,
       title: contest.title,
+      organizerId: contest.organizerId,
       organizerName: contest.organizerName,
       strictMode: Boolean(contest.strictMode),
     },
+    canManage,
     round,
     scheduleStatus: getRoundStatus(round),
     serverNow: Date.now(),
@@ -66,12 +85,43 @@ export async function PATCH(
 ) {
   try {
     const { contestId, roundId } = await context.params;
+    const cookieStore = await cookies();
+    const token = cookieStore.get(SESSION_COOKIE_NAME)?.value;
+    const [session, existingContest] = await Promise.all([
+      getSessionData(token),
+      getContestByIdLight(contestId),
+    ]);
+
+    if (!existingContest) {
+      return NextResponse.json({ error: "Contest not found" }, { status: 404 });
+    }
+    if (!canManageContest(session.user, existingContest)) {
+      return NextResponse.json(
+        { error: "You do not have permission to edit rounds in this contest." },
+        { status: 403 }
+      );
+    }
+
     const body = await request.json();
 
-    const result = await mutateDb((db) => {
-      const contest = db.contests.find((c) => c.id === contestId);
-      if (!contest) return { error: "Contest not found", status: 404 as const };
+    let questionToAdd: Question | null = null;
+    if (body.action === "add_question" && typeof body.questionId === "string") {
+      questionToAdd = await getQuestionById(body.questionId);
+      if (!questionToAdd) {
+        return NextResponse.json(
+          { error: "Question not found in library" },
+          { status: 404 }
+        );
+      }
+      if (!canAccessQuestion(session.user, questionToAdd)) {
+        return NextResponse.json(
+          { error: "You do not have access to use this question." },
+          { status: 403 }
+        );
+      }
+    }
 
+    const result = await updateContestDirect(contestId, (contest) => {
       const round = contest.rounds.find((r) => r.id === roundId);
       if (!round) return { error: "Round not found", status: 404 as const };
 
@@ -108,7 +158,6 @@ export async function PATCH(
         round.endTime = new Date(now - 60 * 1000).toISOString();
       }
 
-      // Section management for MCQ rounds
       if (body.action === "add_section") {
         const secTitle = String(body.sectionTitle ?? "").trim();
         if (!secTitle) {
@@ -147,19 +196,15 @@ export async function PATCH(
           round.questionIds = round.questionIds.filter((id) => !removedSet.has(id));
           syncQuestionIdsWithSections(round);
         }
-      } else if (body.action === "add_question" && typeof body.questionId === "string") {
-        const q = db.questions.find((item) => item.id === body.questionId);
-        if (!q) {
-          return { error: "Question not found in bank", status: 404 as const };
-        }
-        if (q.kind !== round.type) {
+      } else if (body.action === "add_question" && questionToAdd) {
+        if (questionToAdd.kind !== round.type) {
           return {
-            error: `Cannot add a ${q.kind.toUpperCase()} question to a ${round.type.toUpperCase()} round`,
+            error: `Cannot add a ${questionToAdd.kind.toUpperCase()} question to a ${round.type.toUpperCase()} round`,
             status: 400 as const,
           };
         }
         if (round.type === "mcq") {
-          if (!round.sections) {
+          if (!round.sections || round.sections.length === 0) {
             round.sections = [
               {
                 id: `sec-${crypto.randomUUID().slice(0, 8)}`,
@@ -172,12 +217,12 @@ export async function PATCH(
             (typeof body.sectionId === "string" &&
               round.sections.find((s) => s.id === body.sectionId)) ||
             round.sections[0];
-          if (targetSection && !targetSection.questionIds.includes(q.id)) {
-            targetSection.questionIds.push(q.id);
+          if (targetSection && !targetSection.questionIds.includes(questionToAdd.id)) {
+            targetSection.questionIds.push(questionToAdd.id);
           }
         }
-        if (!round.questionIds.includes(q.id)) {
-          round.questionIds.push(q.id);
+        if (!round.questionIds.includes(questionToAdd.id)) {
+          round.questionIds.push(questionToAdd.id);
         }
         syncQuestionIdsWithSections(round);
       } else if (body.action === "remove_question" && typeof body.questionId === "string") {
@@ -196,6 +241,9 @@ export async function PATCH(
       return { round, scheduleStatus: getRoundStatus(round), status: 200 as const };
     });
 
+    if (!result) {
+      return NextResponse.json({ error: "Contest not found" }, { status: 404 });
+    }
     if ("error" in result) {
       return NextResponse.json({ error: result.error }, { status: result.status });
     }
@@ -217,9 +265,24 @@ export async function DELETE(
   context: { params: Promise<{ contestId: string; roundId: string }> }
 ) {
   const { contestId, roundId } = await context.params;
-  const deleted = await mutateDb((db) => {
-    const contest = db.contests.find((c) => c.id === contestId);
-    if (!contest) return false;
+  const cookieStore = await cookies();
+  const token = cookieStore.get(SESSION_COOKIE_NAME)?.value;
+  const [session, existing] = await Promise.all([
+    getSessionData(token),
+    getContestByIdLight(contestId),
+  ]);
+
+  if (!existing) {
+    return NextResponse.json({ error: "Contest not found" }, { status: 404 });
+  }
+  if (!canManageContest(session.user, existing)) {
+    return NextResponse.json(
+      { error: "You do not have permission to delete rounds in this contest." },
+      { status: 403 }
+    );
+  }
+
+  const deleted = await updateContestDirect(contestId, (contest) => {
     const before = contest.rounds.length;
     contest.rounds = contest.rounds.filter((r) => r.id !== roundId);
     return contest.rounds.length < before;

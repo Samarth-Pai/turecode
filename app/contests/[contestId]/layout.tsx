@@ -5,7 +5,7 @@ import React, { Suspense, useEffect, useState } from "react";
 import { StrictModeGuard } from "@/components/StrictModeGuard";
 import { useUser } from "@/components/UserContext";
 import { recordServerTime, useSyncedNow } from "@/lib/server-clock";
-import { getRoundStatus, type Contest } from "@/lib/types";
+import { canManageContest, getRoundStatus, type Contest } from "@/lib/types";
 
 function ContestProctoringLayoutInner({
   children,
@@ -27,7 +27,7 @@ function ContestProctoringLayoutInner({
     let active = true;
 
     const load = () => {
-      fetch(`/api/contests/${encodeURIComponent(contestId)}`, {
+      fetch(`/api/contests/${encodeURIComponent(contestId)}?light=1`, {
         cache: "no-store",
       })
         .then((r) => (r.ok ? r.json() : null))
@@ -43,7 +43,7 @@ function ContestProctoringLayoutInner({
     };
 
     load();
-    const pollTimer = setInterval(load, 5000);
+    const pollTimer = setInterval(load, 12000);
 
     return () => {
       active = false;
@@ -51,20 +51,17 @@ function ContestProctoringLayoutInner({
     };
   }, [contestId, pathname, currentUser?.id]);
 
-  const isModerator = currentUser?.role === "moderator";
+  const canManage = canManageContest(currentUser, contest);
   const isEnrolled =
-    isModerator ||
+    canManage ||
     serverEnrolled ||
     (contestId ? enrolledContestIds.includes(contestId) : false) ||
-    Boolean(
-      currentUser &&
-        contest?.enrolledUserIds?.includes(currentUser.id)
-    );
+    Boolean(currentUser && contest?.enrolledUserIds?.includes(currentUser.id));
 
   const ongoingRounds = (contest?.rounds ?? []).filter(
     (r) => getRoundStatus(r, nowMs) === "ACTIVE"
   );
-  const hasOngoingRound = ongoingRounds.length > 0;
+  const hasOngoingRound = Boolean(contest?.strictMode) && ongoingRounds.length > 0;
 
   return (
     <StrictModeGuard
@@ -72,7 +69,7 @@ function ContestProctoringLayoutInner({
       contestTitle={contest?.title || "Contest"}
       hasOngoingRound={hasOngoingRound}
       ongoingRoundTitles={ongoingRounds.map((r) => r.title)}
-      isModerator={isModerator}
+      isModerator={canManage}
       isEnrolled={isEnrolled}
       userId={currentUser?.id}
     >
@@ -87,7 +84,7 @@ export default function ContestProctoringLayout({
   children: React.ReactNode;
 }) {
   return (
-    <Suspense fallback={<>{children}</>}>
+    <Suspense fallback={<div className="flex-1 flex flex-col">{children}</div>}>
       <ContestProctoringLayoutInner>{children}</ContestProctoringLayoutInner>
     </Suspense>
   );
